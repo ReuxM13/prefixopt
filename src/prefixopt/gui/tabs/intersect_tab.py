@@ -33,6 +33,8 @@ from ...core.ip_utils import IPNet
 
 logger = logging.getLogger("prefixopt.gui.tab.intersect")
 
+_MAX_REPORT_ROWS = 500
+
 
 def _build_report_css(dark: bool) -> str:
     if dark:
@@ -334,8 +336,9 @@ class IntersectTab(BaseOperationTab):
         )
 
         if report.partial_overlaps:
+            total_overlaps = len(report.partial_overlaps)
             parts.append(
-                f"<h3>Partial Overlaps ({len(report.partial_overlaps)})</h3>"
+                f"<h3>Partial Overlaps ({total_overlaps})</h3>"
             )
             parts.append(
                 "<table><tr>"
@@ -343,12 +346,18 @@ class IntersectTab(BaseOperationTab):
                 "<th>Supernet</th><th>Source</th>"
                 "</tr>"
             )
-            for sub, parent, src_sub, src_parent in report.partial_overlaps:
+            for sub, parent, src_sub, src_parent in report.partial_overlaps[:_MAX_REPORT_ROWS]:
                 parts.append(
                     f"<tr>"
                     f'<td class="partial">{sub}</td><td>{src_sub}</td>'
                     f'<td class="partial">{parent}</td><td>{src_parent}</td>'
                     f"</tr>"
+                )
+            if total_overlaps > _MAX_REPORT_ROWS:
+                parts.append(
+                    f'<tr><td colspan="4" class="muted">'
+                    f"... showing first {_MAX_REPORT_ROWS:,} of {total_overlaps:,} overlaps. "
+                    f'Use "Save..." or "Copy" in the panel below for full output.</td></tr>'
                 )
             parts.append("</table>")
         else:
@@ -404,19 +413,27 @@ class IntersectTab(BaseOperationTab):
             )
 
         if report.exact_matches:
+            total_exact = len(report.exact_matches)
             parts.append(
-                f"<h3>Exact Matches ({len(report.exact_matches)})</h3>"
+                f"<h3>Exact Matches ({total_exact})</h3>"
             )
             parts.append("<table><tr><th>Prefix</th></tr>")
-            for net in report.exact_matches:
+            for net in report.exact_matches[:_MAX_REPORT_ROWS]:
                 parts.append(f'<tr><td class="exact">{net}</td></tr>')
+            if total_exact > _MAX_REPORT_ROWS:
+                parts.append(
+                    f'<tr><td class="muted">'
+                    f"... showing first {_MAX_REPORT_ROWS:,} of {total_exact:,} prefixes. "
+                    f'Use "Save..." or "Copy" in the panel below for full output.</td></tr>'
+                )
             parts.append("</table>")
         else:
             parts.append('<p class="muted">No exact matches found.</p>')
 
         if report.partial_overlaps:
+            total_overlaps = len(report.partial_overlaps)
             parts.append(
-                f"<h3>Partial Overlaps ({len(report.partial_overlaps)})</h3>"
+                f"<h3>Partial Overlaps ({total_overlaps})</h3>"
             )
             parts.append(
                 "<table><tr>"
@@ -424,12 +441,18 @@ class IntersectTab(BaseOperationTab):
                 "<th>Supernet</th><th>Source</th>"
                 "</tr>"
             )
-            for sub, parent, src_sub, src_parent in report.partial_overlaps:
+            for sub, parent, src_sub, src_parent in report.partial_overlaps[:_MAX_REPORT_ROWS]:
                 parts.append(
                     f"<tr>"
                     f'<td class="partial">{sub}</td><td>{src_sub}</td>'
                     f'<td class="partial">{parent}</td><td>{src_parent}</td>'
                     f"</tr>"
+                )
+            if total_overlaps > _MAX_REPORT_ROWS:
+                parts.append(
+                    f'<tr><td colspan="4" class="muted">'
+                    f"... showing first {_MAX_REPORT_ROWS:,} of {total_overlaps:,} overlaps. "
+                    f'Use "Save..." or "Copy" in the panel below for full output.</td></tr>'
                 )
             parts.append("</table>")
         else:
@@ -462,7 +485,8 @@ class IntersectTab(BaseOperationTab):
                 parts.append(f"<th>{name}</th>")
             parts.append("</tr>")
 
-            for net in report.filtered_prefixes:
+            total_filtered = len(report.filtered_prefixes)
+            for net in report.filtered_prefixes[:_MAX_REPORT_ROWS]:
                 str_net = str(net)
                 indices = report.presence_map.get(str_net, [])
                 parts.append(f"<tr><td>{str_net}</td>")
@@ -472,6 +496,12 @@ class IntersectTab(BaseOperationTab):
                     else:
                         parts.append('<td class="no">-</td>')
                 parts.append("</tr>")
+            if total_filtered > _MAX_REPORT_ROWS:
+                parts.append(
+                    f'<tr><td colspan="{report.source_count + 1}" class="muted">'
+                    f"... showing first {_MAX_REPORT_ROWS:,} of {total_filtered:,} prefixes. "
+                    f'Use "Save..." or "Copy" in the panel below for full output.</td></tr>'
+                )
             parts.append("</table>")
         else:
             parts.append(
@@ -482,13 +512,20 @@ class IntersectTab(BaseOperationTab):
 
         if report.pairwise_exact:
             for pe in report.pairwise_exact:
+                total_pe = len(pe.prefixes)
                 parts.append(
                     f"<p>{pe.name_a} ∩ {pe.name_b}: "
-                    f'<span class="stat-value">{len(pe.prefixes)}</span></p>'
+                    f'<span class="stat-value">{total_pe}</span></p>'
                 )
                 parts.append("<table><tr><th>Prefix</th></tr>")
-                for net in pe.prefixes:
+                for net in pe.prefixes[:_MAX_REPORT_ROWS]:
                     parts.append(f'<tr><td class="exact">{net}</td></tr>')
+                if total_pe > _MAX_REPORT_ROWS:
+                    parts.append(
+                        f'<tr><td class="muted">'
+                        f"... showing first {_MAX_REPORT_ROWS:,} of {total_pe:,} prefixes. "
+                        f'Use "Save..." or "Copy" in the panel below for full output.</td></tr>'
+                    )
                 parts.append("</table>")
         else:
             parts.append(
@@ -496,8 +533,9 @@ class IntersectTab(BaseOperationTab):
             )
 
         if report.pairwise_partial:
+            total_pp = len(report.pairwise_partial)
             parts.append(
-                f"<h3>Partial Overlaps ({len(report.pairwise_partial)})</h3>"
+                f"<h3>Partial Overlaps ({total_pp})</h3>"
             )
             parts.append(
                 "<table><tr>"
@@ -505,7 +543,7 @@ class IntersectTab(BaseOperationTab):
                 "<th>Supernet</th><th>Source</th>"
                 "</tr>"
             )
-            for pp in report.pairwise_partial:
+            for pp in report.pairwise_partial[:_MAX_REPORT_ROWS]:
                 parts.append(
                     f"<tr>"
                     f'<td class="partial">{pp.subnet}</td>'
@@ -513,6 +551,12 @@ class IntersectTab(BaseOperationTab):
                     f'<td class="partial">{pp.supernet}</td>'
                     f"<td>{pp.source_supernet}</td>"
                     f"</tr>"
+                )
+            if total_pp > _MAX_REPORT_ROWS:
+                parts.append(
+                    f'<tr><td colspan="4" class="muted">'
+                    f"... showing first {_MAX_REPORT_ROWS:,} of {total_pp:,} overlaps. "
+                    f'Use "Save..." or "Copy" in the panel below for full output.</td></tr>'
                 )
             parts.append("</table>")
         else:

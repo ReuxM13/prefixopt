@@ -98,7 +98,7 @@ class OutputPanel(QWidget):
         self._update_line_count(0)
 
     def set_text(self, text: str) -> None:
-        """Set the displayed result, paging when there are too many lines."""
+        """Set the displayed result, paging when there are too many lines or items."""
         clean = strip_rich_tags(text)
         self._full_text = clean
 
@@ -113,10 +113,23 @@ class OutputPanel(QWidget):
                 'Use "Save..." to export the full result. ---'
             )
             self.output_edit.setPlainText(preview + notice)
+            self._update_line_count(total, label="Lines")
+        elif total <= 1 and "," in clean:
+            items = clean.strip().split(",")
+            total_items = len(items)
+            if total_items > _PAGE_SIZE:
+                preview = ",".join(items[:_PAGE_SIZE])
+                notice = (
+                    f"\n\n--- Showing {_PAGE_SIZE:,} of {total_items:,} items. "
+                    'Use "Save..." to export the full result. ---'
+                )
+                self.output_edit.setPlainText(preview + notice)
+            else:
+                self.output_edit.setPlainText(clean)
+            self._update_line_count(total_items, label="Items")
         else:
             self.output_edit.setPlainText(clean)
-
-        self._update_line_count(total)
+            self._update_line_count(total, label="Lines")
 
     def set_html(self, html: str) -> None:
         """Render HTML content (used by some rich reports)."""
@@ -142,12 +155,18 @@ class OutputPanel(QWidget):
         self.output_edit.clear()
         self._update_line_count(0)
 
-    def _update_line_count(self, total: Optional[int] = None) -> None:
-        """Refresh the ``Lines: N`` label."""
+    def _update_line_count(
+        self, total: Optional[int] = None, label: str = "Lines"
+    ) -> None:
+        """Refresh the count label."""
         if total is None:
             text = self._full_text
-            total = len(text.splitlines()) if text else 0
-        self.line_count_label.setText(f"Lines: {total:,}")
+            if text and "\n" not in text and "," in text:
+                total = len(text.strip().split(","))
+                label = "Items"
+            else:
+                total = len(text.splitlines()) if text else 0
+        self.line_count_label.setText(f"{label}: {total:,}")
 
     def _copy_to_clipboard(self) -> None:
         """Copy the full output text to the system clipboard."""
