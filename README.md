@@ -127,38 +127,6 @@ python -m PyInstaller --clean --noconfirm packaging/prefixopt-gui.spec
 
 ---
 
-## Technical Implementation
-
-The architecture is built on a modular principle (Core / CLI / Data).
-
-- **Performance** — Linear complexity O(N) algorithms are used for nested removal and aggregation (stack-based), which allows processing part (up to 10 million lines) of the BGP Full View table in a few minutes.
-- **Memory** — Data reading and filtering are implemented via generators to minimize RAM consumption.
-- **Safety** — Inside the pipeline, work is done only with IPv4Network/IPv6Network objects; string operations are excluded. Hard limits on input data size are implemented to prevent OOM.
-
-#### Limitations
-
-- **Memory Overhead** — The utility is written in pure Python. Due to overhead on ipaddress objects, processing lists larger than 8–10 million lines may require significant RAM (starting from 8–10 GB).
-- **Big Data** — The tool is not designed for real-time big data processing. It is a utility for configurations and access lists, not for traffic analytics.
-
----
-
-## Command Reference
-
-| Command | Logic / Math | Goal | Output Format | Key Nuance |
-| :--- | :--- | :--- | :--- | :--- |
-| **`optimize`** | `Aggr(Sort(Set(A)))` | **Compression** — Shrink ACLs, remove duplicates. | CIDR List | Performs full cycle: Sort – Remove Nested – Aggregate. |
-| **`add`** | `Optimize(A + {new})` | **Editing** — Add a new IP and re-optimize immediately. | CIDR List | Automatically merges the new item into existing subnets. |
-| **`filter`** | `A - {Bogons}` | **Sanitization** — Remove private, local, and reserved IPs. | Clean List | Does *not* aggregate, only removes unwanted items. |
-| **`merge`** | `Optimize(A ∪ B ...)` | **Union** — Combine multiple feeds into one master list. | CIDR List | Supports `--keep-comments` (deduplication without aggregation) and `--append-comment`. |
-| **`intersect`** | `A ∩ B` | **Conflict Analysis** — Find common zones or overlapping rules. | Report (Exact + Partial) | Visualizes exactly which prefix from Source A overlaps with Source B. |
-| **`exclude`** | `A \ B` | **Subtraction** — Remove whitelist from blacklist. | Fragments List | Mathematically punches holes in networks, splitting them. |
-| **`diff`** | `(B \ A) ∪ (A \ B)` | **Audit** — What changed since the last version? | Patch (`+`, `-`, `=`) | Semantic comparison (understands that two `/24` equal one `/23`). |
-| **`check`** | `Target ∈ Set` | **Lookup** — Is this IP covered by our rules? | Parent Networks | Finds all supernets containing the target IP. |
-| **`split`** | `Subnet(A, len)` | **De-aggregation** — Slice networks into smaller chunks. | Subnets List | Useful for scanning scopes (e.g. split `/16` into `/24`s). |
-| **`stats`** | `Count(A)` | **Analytics** — Compression ratio, unique IPs count. | Metrics Table | Calculates actual unique IPs, ignoring overlaps. |
-
----
-
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, code style, and pull request guidelines.
