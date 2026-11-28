@@ -1,35 +1,37 @@
 """
-Optimize tab: combines two sub-modes in nested tabs - "Optimize list" and
-"Add prefix". Reuses the same output panel and comment options.
+List workspace: Optimize, Split, Optimize → Split, plus Add prefix.
+The three list operations share a source, comment controls and output.
 """
 
 
 from typing import Any
 
 from PySide6.QtWidgets import (
-    QLineEdit,
     QCheckBox,
     QComboBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
+    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from .base_operation_tab import BaseOperationTab
+from ..comparison_worker import ComparisonThread as Worker
+from ..list_processing import run_list_operation
 from ..models import OptimizeResult
-from ..services import run_add, run_optimize
-from ..widgets.input_panel import InputPanel
-from ..widgets.options_group import OptionsGroup
-from ..widgets.prefix_input_widget import PrefixInputWidget
+from ..services import run_add
 from ..widgets.comment_options import CommentAnnotationMixin
-from ..workers import Worker
+from ..widgets.input_panel import InputPanel
+from ..widgets.prefix_input_widget import PrefixInputWidget
+from ..widgets.workspace_options import WorkspaceOptions as OptionsGroup
+from .workspace_operation_tab import WorkspaceOperationTab
 
 
-class OptimizeTab(BaseOperationTab, CommentAnnotationMixin):
+class OptimizeTab(WorkspaceOperationTab, CommentAnnotationMixin):
 
     """Optimise (and add prefixes to) a list, with comment options."""
 
@@ -37,11 +39,12 @@ class OptimizeTab(BaseOperationTab, CommentAnnotationMixin):
         """Set up the widget, build its UI and wire up signals."""
         super().__init__()
         self._init_ui()
+        self._finish_workspace()
 
     def _init_ui(self) -> None:
         """Construct and lay out all child widgets for this tab."""
         desc = QLabel(
-            "Optimize prefix lists or add a new prefix into an existing list."
+            "Optimize, split, or optimize then split a list. Add prefix is available separately."
         )
         desc.setProperty("role", "description")
         desc.setWordWrap(True)
@@ -53,8 +56,8 @@ class OptimizeTab(BaseOperationTab, CommentAnnotationMixin):
         self._build_optimize_mode()
         self._build_add_mode()
 
-        self.mode_tabs.addTab(self.optimize_page, "⚡ Optimize list")
-        self.mode_tabs.addTab(self.add_page, "➕ Add prefix")
+        self.mode_tabs.addTab(self.optimize_page, "Optimize list")
+        self.mode_tabs.addTab(self.add_page, "Add prefix")
 
         self.control_layout.addWidget(self.mode_tabs)
 
@@ -64,11 +67,43 @@ class OptimizeTab(BaseOperationTab, CommentAnnotationMixin):
         self.optimize_page = QWidget()
         layout = QVBoxLayout(self.optimize_page)
 
+        operation_row = QFormLayout()
+        self.list_operation = QComboBox()
+        self.list_operation.addItem("Optimize", "optimize")
+        self.list_operation.addItem("Split", "split")
+        self.list_operation.addItem("Optimize → Split", "optimize_split")
+        self.list_operation.setAccessibleName("List operation")
+        self.list_operation.setToolTip("Split alone preserves duplicate and nested records. Optimize → Split optimizes first.")
+        operation_row.addRow("Operation:", self.list_operation)
+        layout.addLayout(operation_row)
+        self.operation_hint = QLabel()
+        self.operation_hint.setWordWrap(True)
+        self.operation_hint.setProperty("role", "description")
+        layout.addWidget(self.operation_hint)
+
         self.optimize_input = InputPanel(
             title="Source",
             file_label="Input file",
             text_placeholder="Paste prefixes here...",
         )
+
+        self.split_options = OptionsGroup("Split targets")
+        split_form = QFormLayout()
+        self.split_ipv4 = QSpinBox()
+        self.split_ipv4.setRange(0, 32)
+        self.split_ipv4.setValue(24)
+        self.split_ipv4.setPrefix("/")
+        self.split_ipv4.setAccessibleName("IPv4 target prefix length")
+        self.split_ipv6 = QSpinBox()
+        self.split_ipv6.setRange(0, 128)
+        self.split_ipv6.setValue(64)
+        self.split_ipv6.setPrefix("/")
+        self.split_ipv6.setAccessibleName("IPv6 target prefix length")
+        for spin in (self.split_ipv4, self.split_ipv6):
+            spin.setToolTip("Split larger networks to this length; equal/smaller networks stay unchanged. Total output limit: 500,000 prefixes.")
+        split_form.addRow("IPv4 target:", self.split_ipv4)
+        split_form.addRow("IPv6 target:", self.split_ipv6)
+        self.split_options.add_layout(split_form)
 
         options = OptionsGroup("Options")
 
@@ -109,8 +144,15 @@ class OptimizeTab(BaseOperationTab, CommentAnnotationMixin):
         )
 
         form = QFormLayout()
-        form.addRow(self.opt_ipv4_only)
-        form.addRow(self.opt_ipv6_only)
+        self.family_choice = QComboBox()
+        self.family_choice.addItems(["Both", "IPv4", "IPv6"])
+        self.family_choice.setAccessibleName("Address family")
+        form.addRow("Family:", self.family_choice)
+        self.opt_ipv4_only.setParent(self.optimize_page)
+        self.opt_ipv6_only.setParent(self.optimize_page)
+        self.opt_ipv4_only.hide()
+        self.opt_ipv6_only.hide()
+        self.family_choice.currentIndexChanged.connect(self._family_selected)
         form.addRow(self.opt_keep_comments)
         form.addRow("Append comment:", self.opt_append_comment)
         form.addRow(self.opt_keep_existing_comments)
@@ -127,6 +169,7 @@ class OptimizeTab(BaseOperationTab, CommentAnnotationMixin):
         run_row.addWidget(self.optimize_run_button)
 
         layout.addWidget(self.optimize_input)
+        layout.addWidget(self.split_options)
         layout.addWidget(options)
         layout.addLayout(run_row)
 
@@ -141,8 +184,13 @@ class OptimizeTab(BaseOperationTab, CommentAnnotationMixin):
         )
         self.optimize_run_button.clicked.connect(self._run_optimize)
 
+        self.list_operation.currentIndexChanged.connect(self._update_list_operation)
+        self.opt_ipv4_only.toggled.connect(self._ipv4_selected)
+        self.opt_ipv6_only.toggled.connect(self._ipv6_selected)
+        self.opt_keep_existing_comments.toggled.connect(self._update_list_hint)
         self._update_optimize_state()
         self._update_optimize_format_state()
+        self._update_list_operation()
 
     def _build_add_mode(self) -> None:
         self.add_page = QWidget()
@@ -188,7 +236,7 @@ class OptimizeTab(BaseOperationTab, CommentAnnotationMixin):
         options.add_layout(form)
 
         run_row = QHBoxLayout()
-        self.add_run_button = QPushButton("▶ Run Add")
+        self.add_run_button = QPushButton("Run Add")
         self.add_run_button.setProperty("primary", True)
         self.add_run_button.setToolTip("Ctrl+R")
         run_row.addStretch()
@@ -237,7 +285,6 @@ class OptimizeTab(BaseOperationTab, CommentAnnotationMixin):
         )
 
     def _update_optimize_format_state(self, _: Any = None) -> None:
-        keep = self.opt_keep_comments.isChecked() or bool(self.opt_append_comment.text().strip())
         self._sync_format_state(
             self.opt_keep_comments,
             self.opt_format,
@@ -248,6 +295,58 @@ class OptimizeTab(BaseOperationTab, CommentAnnotationMixin):
         self.update_comment_options_state(
             self.opt_keep_comments.isChecked(), append_requires_keep=False
         )
+        self._update_list_hint()
+
+    def _family_selected(self, index):
+        self.opt_ipv4_only.setChecked(index == 1)
+        self.opt_ipv6_only.setChecked(index == 2)
+        self._update_list_operation()
+
+    def _ipv4_selected(self, checked):
+        if checked:
+            self.opt_ipv6_only.setChecked(False)
+        self._update_list_operation()
+
+    def _ipv6_selected(self, checked):
+        if checked:
+            self.opt_ipv4_only.setChecked(False)
+        self._update_list_operation()
+
+    def _update_list_operation(self, *_):
+        self.family_choice.blockSignals(True)
+        self.family_choice.setCurrentIndex(1 if self.opt_ipv4_only.isChecked() else
+                                           2 if self.opt_ipv6_only.isChecked() else 0)
+        self.family_choice.blockSignals(False)
+        operation = self.list_operation.currentData()
+        self.split_options.setVisible(operation != "optimize")
+        self.split_ipv4.setEnabled(not self.opt_ipv6_only.isChecked())
+        self.split_ipv6.setEnabled(not self.opt_ipv4_only.isChecked())
+        self.optimize_run_button.setText("Run " + self.list_operation.currentText())
+        self.opt_keep_comments.setToolTip(
+            "Inherit comments on split output; duplicate and nested records remain. CSV is disabled."
+            if operation == "split" else
+            "Preserve comments; disables aggregation and nested removal unless a replacement annotation is applied. CSV is disabled."
+        )
+        self._update_list_hint()
+        self._update_editor_space()
+
+    def _update_list_hint(self, *_):
+        operation = self.list_operation.currentData()
+        preserving = (self.opt_keep_comments.isChecked() or
+                      bool(self.opt_append_comment.text().strip()))
+        replacing = (bool(self.opt_append_comment.text().strip()) and
+                     not self.opt_keep_existing_comments.isChecked())
+        if operation == "split":
+            text = "Split only: keep input order, duplicate and nested records. Equal/smaller networks stay unchanged."
+        else:
+            text = ("Optimize: deduplicate and sort; keep nested records, no aggregation (comment preservation)."
+                    if preserving and not replacing else
+                    "Optimize: sort, deduplicate, remove nested networks and aggregate.")
+            if operation == "optimize_split":
+                text += " Then split; no aggregation afterwards."
+        if operation != "optimize":
+            text += " Output limit: 500,000 prefixes."
+        self.operation_hint.setText(text)
 
     def _update_add_state(self, _: Any = None) -> None:
         self.add_run_button.setEnabled(
@@ -284,11 +383,11 @@ class OptimizeTab(BaseOperationTab, CommentAnnotationMixin):
             self.output_panel.set_text(
                 "Error: Cannot use comments with CSV format."
             )
-            self.progress_panel.set_status("Error")
+            self.progress_panel.set_state("Error", "Error")
             return
 
         worker = Worker(
-            run_optimize,
+            run_list_operation,
             source,
             output_format,
             self.opt_ipv4_only.isChecked(),
@@ -297,10 +396,14 @@ class OptimizeTab(BaseOperationTab, CommentAnnotationMixin):
             append_comment,
             keep_existing,
             self.opt_strict.isChecked(),
+            operation=self.list_operation.currentData(),
+            target_v4=self.split_ipv4.value(),
+            target_v6=self.split_ipv6.value(),
         )
-        worker.signals.result.connect(self._render_result)
+        worker.kwargs["cancelled"] = worker.is_cancelled
+        self._connect_result(worker, self._render_result)
         worker.signals.error.connect(self._on_error)
-        self._start_worker(worker, "Running optimize...")
+        self._start_worker(worker, f"Running {self.list_operation.currentText()}…")
 
     def _run_add(self) -> None:
         """Collect options and launch the background worker."""
@@ -318,7 +421,7 @@ class OptimizeTab(BaseOperationTab, CommentAnnotationMixin):
             self.output_panel.set_text(
                 "Error: Cannot use comments with CSV format."
             )
-            self.progress_panel.set_status("Error")
+            self.progress_panel.set_state("Error", "Error")
             return
 
         worker = Worker(
@@ -331,22 +434,24 @@ class OptimizeTab(BaseOperationTab, CommentAnnotationMixin):
             keep_existing,
             self.opt_strict.isChecked(),
         )
-        worker.signals.result.connect(self._render_result)
+        self._connect_result(worker, self._render_result)
         worker.signals.error.connect(self._on_error)
         self._start_worker(worker, "Adding prefix...")
 
     def _render_result(self, result: OptimizeResult) -> None:
         self._expand_output()
-        self.output_panel.set_text(result.formatted_text)
+        self.output_panel.set_text(result.formatted_text, preserve_markup=True)
         self.progress_panel.set_status(
             f"Done. Input: {result.input_count}, "
             f"Output: {result.output_count}"
         )
         # Free the large intermediate list once it has been rendered.
         result.commented_prefixes.clear()
+        result.prefixes.clear()
 
     def trigger_open(self) -> None:
         """Programmatically open a file for this tab (used by Ctrl+O)."""
+        self._set_inputs_visible(True, manual=True)
         if self.mode_tabs.currentWidget() is self.optimize_page:
             if hasattr(self.optimize_input, "browse_button"):
                 self.optimize_input.browse_button.click()
@@ -365,8 +470,11 @@ class OptimizeTab(BaseOperationTab, CommentAnnotationMixin):
 
     def save_settings(self) -> dict:
         """Serialise this tab's widget state for persistence."""
-        return {
+        return self._save_workspace_settings({
             "mode_index": self.mode_tabs.currentIndex(),
+            "list_operation": self.list_operation.currentData(),
+            "split_ipv4": self.split_ipv4.value(),
+            "split_ipv6": self.split_ipv6.value(),
             "opt_ipv4_only": self.opt_ipv4_only.isChecked(),
             "opt_ipv6_only": self.opt_ipv6_only.isChecked(),
             "opt_keep_comments": self.opt_keep_comments.isChecked(),
@@ -378,14 +486,27 @@ class OptimizeTab(BaseOperationTab, CommentAnnotationMixin):
             "add_append_comment": self.add_append_comment.text(),
             "add_keep_existing_comments": self.add_keep_existing_comments.isChecked(),
             "add_format": self.add_format.currentText(),
-        }
+        })
 
     def load_settings(self, state: dict) -> None:
         """Restore widget state previously saved by save_settings."""
+        if not isinstance(state, dict) or self._is_running:
+            return
+        self._load_workspace_settings(state)
         if not state:
             return
 
-        mode_index = state.get("mode_index", 0)
+        operation_index = self.list_operation.findData(state.get("list_operation", "optimize"))
+        self.list_operation.setCurrentIndex(max(0, operation_index))
+        for name, default in (("split_ipv4", 24), ("split_ipv6", 64)):
+            try:
+                getattr(self, name).setValue(int(state.get(name, default)))
+            except (ValueError, TypeError, OverflowError):
+                getattr(self, name).setValue(default)
+        try:
+            mode_index = int(state.get("mode_index", 0))
+        except (ValueError, TypeError, OverflowError):
+            mode_index = 0
         if 0 <= mode_index < self.mode_tabs.count():
             self.mode_tabs.setCurrentIndex(mode_index)
 

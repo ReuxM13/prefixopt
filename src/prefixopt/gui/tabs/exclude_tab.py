@@ -7,29 +7,29 @@ list (hole punching). Supports inheritance/appending of comments to fragments.
 from typing import Any
 
 from PySide6.QtWidgets import (
-    QLineEdit,
     QButtonGroup,
     QCheckBox,
     QComboBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QRadioButton,
     QStackedWidget,
 )
 
-from .base_operation_tab import BaseOperationTab
+from ..comparison_worker import ComparisonThread as Worker
 from ..models import ExcludeResult
 from ..services import run_exclude
-from ..widgets.input_panel import InputPanel
-from ..widgets.options_group import OptionsGroup
-from ..widgets.prefix_input_widget import PrefixInputWidget
 from ..widgets.comment_options import CommentAnnotationMixin
-from ..workers import Worker
+from ..widgets.input_panel import InputPanel
+from ..widgets.prefix_input_widget import PrefixInputWidget
+from ..widgets.workspace_options import WorkspaceOptions as OptionsGroup
+from .workspace_operation_tab import WorkspaceOperationTab
 
 
-class ExcludeTab(BaseOperationTab, CommentAnnotationMixin):
+class ExcludeTab(WorkspaceOperationTab, CommentAnnotationMixin):
 
     """Subtract networks from a source list (hole punching)."""
 
@@ -37,6 +37,7 @@ class ExcludeTab(BaseOperationTab, CommentAnnotationMixin):
         """Set up the widget, build its UI and wire up signals."""
         super().__init__()
         self._init_ui()
+        self._finish_workspace()
 
     def _init_ui(self) -> None:
         """Construct and lay out all child widgets for this tab."""
@@ -141,9 +142,9 @@ class ExcludeTab(BaseOperationTab, CommentAnnotationMixin):
 
     def _update_target_mode(self) -> None:
         if self.single_target_radio.isChecked():
-            self.target_stack.setCurrentWidget(self.single_target_widget)
+            self.target_stack.setCurrentIndex(0)
         else:
-            self.target_stack.setCurrentWidget(self.multi_target_widget)
+            self.target_stack.setCurrentIndex(1)
         self._update_state()
 
     def _update_comment_options(self, _: Any = None) -> None:
@@ -192,7 +193,7 @@ class ExcludeTab(BaseOperationTab, CommentAnnotationMixin):
             self.output_panel.set_text(
                 "Error: Cannot use comments with CSV format."
             )
-            self.progress_panel.set_status("Error")
+            self.progress_panel.set_state("Error", "Error")
             return
 
         worker = Worker(
@@ -207,14 +208,14 @@ class ExcludeTab(BaseOperationTab, CommentAnnotationMixin):
             ipv6_only=self.ipv6_only.isChecked(),
             strict=self.strict.isChecked(),
         )
-        worker.signals.result.connect(self._on_exclude_result)
+        self._connect_result(worker, self._on_exclude_result)
         worker.signals.error.connect(self._on_error)
         self._start_worker(worker, "Excluding...")
 
     def _on_exclude_result(self, result: ExcludeResult) -> None:
         """Handle the exclude result event."""
         self._expand_output()
-        self.output_panel.set_text(result.formatted_text)
+        self.output_panel.set_text(result.formatted_text, preserve_markup=True)
         self.progress_panel.set_status(
             f"Done. Fragments: {result.total_count}"
         )
@@ -222,6 +223,7 @@ class ExcludeTab(BaseOperationTab, CommentAnnotationMixin):
 
     def trigger_open(self) -> None:
         """Programmatically open a file for this tab (used by Ctrl+O)."""
+        self._set_inputs_visible(True, manual=True)
         self.source_input.browse_button.click()
 
     def trigger_run(self) -> None:
@@ -231,7 +233,7 @@ class ExcludeTab(BaseOperationTab, CommentAnnotationMixin):
 
     def save_settings(self) -> dict:
         """Serialise this tab's widget state for persistence."""
-        return {
+        return self._save_workspace_settings({
             "single_target": self.single_target_radio.isChecked(),
             "keep_comments": self.keep_comments.isChecked(),
             "append_comment": self.append_comment.text(),
@@ -240,10 +242,13 @@ class ExcludeTab(BaseOperationTab, CommentAnnotationMixin):
             "ipv6_only": self.ipv6_only.isChecked(),
             "output_format": self.output_format.currentText(),
             "strict": self.strict.isChecked(),
-        }
+        })
 
     def load_settings(self, state: dict) -> None:
         """Restore widget state previously saved by save_settings."""
+        if not isinstance(state, dict) or self._is_running:
+            return
+        self._load_workspace_settings(state)
         if not state:
             return
         if state.get("single_target", True):

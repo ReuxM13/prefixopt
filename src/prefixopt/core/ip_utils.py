@@ -10,7 +10,6 @@ import ipaddress
 from ipaddress import IPv4Network, IPv6Network
 from typing import Literal, Union
 
-
 # A network in prefixopt is always either an IPv4 or an IPv6 network.
 # Using a single alias everywhere keeps signatures short and consistent.
 IPNet = Union[IPv4Network, IPv6Network]

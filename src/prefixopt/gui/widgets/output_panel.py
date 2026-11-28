@@ -8,7 +8,6 @@ are rendered; the full text is retained in memory for Save/Copy.
 """
 
 import re
-from pathlib import Path
 from typing import Optional
 
 from PySide6.QtWidgets import (
@@ -48,11 +47,14 @@ class OutputPanel(QWidget):
         """Initialise the component."""
         super().__init__(parent)
         self._title = title
+        self._export_allowed = True
         # Full, untruncated text for copy/save operations.
         self._full_text: str = ""
         self._detach_btn: Optional[QPushButton] = None
         self._detach_manager: Optional[DetachableWidgetManager] = None
+        self._save_worker = None
         self._init_ui()
+        QApplication.instance().aboutToQuit.connect(self.shutdown_export)
 
     def _init_ui(self) -> None:
         """Construct and lay out the child widgets."""
@@ -65,9 +67,12 @@ class OutputPanel(QWidget):
         toolbar = QHBoxLayout()
 
         self.save_button = QPushButton("💾 Save...")
+        self.cancel_save_button = QPushButton("Cancel save")
+        self.cancel_save_button.hide()
+        self.cancel_save_button.clicked.connect(self._cancel_save)
         self.copy_button = QPushButton("📋 Copy")
         self.clear_button = QPushButton("🗑 Clear")
-        self.clear_button.setProperty("danger", True)
+        # Clear is secondary, not a permanent red competitor to Run.
         self.line_count_label = QLabel("Lines: 0")
 
         self._detach_btn = QPushButton("↗ Pop out")
@@ -78,6 +83,7 @@ class OutputPanel(QWidget):
         self.clear_button.clicked.connect(self.clear)
 
         toolbar.addWidget(self.save_button)
+        toolbar.addWidget(self.cancel_save_button)
         toolbar.addWidget(self.copy_button)
         toolbar.addWidget(self.clear_button)
         toolbar.addStretch()
@@ -85,11 +91,20 @@ class OutputPanel(QWidget):
         toolbar.addWidget(self._detach_btn)
 
         self.output_edit = QTextEdit()
+        from ..typography import configure_text_document
+        configure_text_document(self.output_edit)
+        from .prefix_highlighter import PrefixHighlighter
+        self._prefix_highlighter = PrefixHighlighter(self.output_edit)
         self.output_edit.setReadOnly(True)
         self.output_edit.setPlaceholderText(_PLACEHOLDER)
 
         group_layout.addLayout(toolbar)
         group_layout.addWidget(self.output_edit)
+        self.preview_notice = QLabel()
+        self.preview_notice.setWordWrap(True)
+        self.preview_notice.setProperty("role", "description")
+        self.preview_notice.hide()
+        group_layout.addWidget(self.preview_notice)
         root.addWidget(group)
 
         self._detach_manager = DetachableWidgetManager(
@@ -97,11 +112,28 @@ class OutputPanel(QWidget):
         )
         self._update_line_count(0)
 
-    def set_text(self, text: str) -> None:
+    def set_compact(self, compact: bool = True) -> None:
+        """Compact action labels, preserving full-result export and Pop out."""
+        if compact:
+            self.save_button.setText("Save…")
+            self.copy_button.setText("Copy")
+            self.clear_button.setText("Clear")
+            self.save_button.setToolTip("Save the full result, not just the preview")
+            self.copy_button.setToolTip("Copy the full result, not just the preview")
+
+    def set_export_allowed(self, allowed: bool) -> None:
+        """Guard methods as well as buttons (including detached output)."""
+        self._export_allowed = allowed
+        self.save_button.setEnabled(allowed and self._save_worker is None)
+        self.copy_button.setEnabled(allowed)
+
+    def set_text(self, text: str, preserve_markup: bool = False) -> None:
         """Set the displayed result, paging when there are too many lines or items."""
-        clean = strip_rich_tags(text)
+        clean = text if preserve_markup else strip_rich_tags(text)
         self._full_text = clean
 
+        self.preview_notice.clear()
+        self.preview_notice.hide()
         lines = clean.splitlines()
         total = len(lines)
 
@@ -112,7 +144,9 @@ class OutputPanel(QWidget):
                 f"\n\n--- Showing {_PAGE_SIZE:,} of {total:,} lines. "
                 'Use "Save..." to export the full result. ---'
             )
-            self.output_edit.setPlainText(preview + notice)
+            self.output_edit.setPlainText(preview)
+            self.preview_notice.setText(notice.strip())
+            self.preview_notice.show()
             self._update_line_count(total, label="Lines")
         elif total <= 1 and "," in clean:
             items = clean.strip().split(",")
@@ -123,7 +157,9 @@ class OutputPanel(QWidget):
                     f"\n\n--- Showing {_PAGE_SIZE:,} of {total_items:,} items. "
                     'Use "Save..." to export the full result. ---'
                 )
-                self.output_edit.setPlainText(preview + notice)
+                self.output_edit.setPlainText(preview)
+                self.preview_notice.setText(notice.strip())
+                self.preview_notice.show()
             else:
                 self.output_edit.setPlainText(clean)
             self._update_line_count(total_items, label="Items")
@@ -153,6 +189,8 @@ class OutputPanel(QWidget):
         """Empty the output."""
         self._full_text = ""
         self.output_edit.clear()
+        self.preview_notice.clear()
+        self.preview_notice.hide()
         self._update_line_count(0)
 
     def _update_line_count(
@@ -170,10 +208,13 @@ class OutputPanel(QWidget):
 
     def _copy_to_clipboard(self) -> None:
         """Copy the full output text to the system clipboard."""
-        QApplication.clipboard().setText(self._full_text)
+        if self._export_allowed:
+            QApplication.clipboard().setText(self._full_text)
 
     def _save_to_file(self) -> None:
         """Prompt for a path and write the full output there."""
+        if not self._export_allowed:
+            return
         if not self._full_text:
             QMessageBox.information(
                 self,
@@ -183,7 +224,45 @@ class OutputPanel(QWidget):
             return
 
         file_name, _ = QFileDialog.getSaveFileName(self, "Save output")
-        if not file_name:
+        if not file_name or not self._export_allowed:
             return
 
-        Path(file_name).write_text(self._full_text, encoding="utf-8")
+        if self._save_worker is not None:
+            return
+        from ..comparison_worker import ComparisonThread
+        from ..text_export import save_text
+        worker = ComparisonThread(save_text, self._full_text, file_name, parent=self)
+        worker.kwargs['cancelled'] = worker.is_cancelled
+        self._save_worker = worker
+        self.save_button.setEnabled(False)
+        self.save_button.setText("Saving…")
+        self.cancel_save_button.setText("Cancel save")
+        self.cancel_save_button.show()
+        worker.error.connect(self._save_error)
+        worker.finished.connect(self._save_finished)
+        worker.start()
+
+    def _save_error(self, traceback_text):
+        message = traceback_text.strip().splitlines()[-1]
+        QMessageBox.warning(self, "Could not save output", message)
+
+    def _save_finished(self):
+        worker = self._save_worker
+        self._save_worker = None
+        self.save_button.setText("Save…")
+        self.cancel_save_button.hide()
+        self.save_button.setEnabled(self._export_allowed)
+        if worker is not None:
+            worker.dispose()
+
+    def _cancel_save(self):
+        if self._save_worker is not None:
+            self._save_worker.cancel()
+            self.cancel_save_button.setText("Cancelling…")
+
+    def shutdown_export(self):
+        """Cancel/join before the window's QObject tree can be destroyed."""
+        worker = self._save_worker
+        if worker is not None:
+            worker.cancel()
+            worker.wait()

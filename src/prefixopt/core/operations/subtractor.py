@@ -25,7 +25,6 @@ from .aggregator import aggregate
 from .nested import remove_nested
 from .sorter import sort_networks
 
-
 # Safety guard: hole punching can explode combinatorially (e.g. /8 minus /32s).
 # If the result exceeds this, abort rather than exhausting memory.
 MAX_OUTPUT_FRAGMENTS = 2_000_000

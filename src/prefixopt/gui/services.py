@@ -27,14 +27,23 @@ from typing import (
 )
 
 from ..comments import apply_append_comment, merge_comments, normalize_comment
-from ..core.ip_counter import count_unique_ips, get_duplicate_prefixes, get_prefix_statistics
-from ..core.operations.filter import filter_special
+from ..core.ip_counter import (
+    count_unique_ips,
+    get_duplicate_prefixes,
+    get_prefix_statistics,
+)
 from ..core.ip_utils import IPNet, is_subnet_of, normalize_prefix
+from ..core.operations.aggregator import aggregate as aggregate_networks
 from ..core.operations.diff import calculate_diff
+from ..core.operations.filter import filter_special
+from ..core.operations.overlap import (
+    build_intersection_fragments,
+    classify_overlap_pair,
+    find_two_list_overlaps,
+)
 from ..core.operations.sorter import sort_networks
 from ..core.operations.subnetter import split_network
 from ..core.operations.subtractor import subtract_networks
-from ..core.operations.overlap import find_two_list_overlaps, find_self_overlaps, classify_overlap_pair, build_intersection_fragments
 from ..core.pipeline import process_prefixes
 from ..data.file_reader import (
     extract_prefixes_from_text,
@@ -42,6 +51,7 @@ from ..data.file_reader import (
     read_prefixes_with_comments,
     read_stream,
 )
+from .merge_audit import MergeAuditBuilder
 from .models import (
     CheckResult,
     DiffReport,
@@ -166,6 +176,7 @@ def run_optimize(
         commented = [(net, normalize_comment(append_comment)) for net in result_list]
         return OptimizeResult(
             keep_comments=True,
+            prefixes=result_list,
             input_count=input_count,
             output_count=len(result_list),
             commented_prefixes=commented,
@@ -173,7 +184,15 @@ def run_optimize(
         )
 
     if keep_comments or keep_existing_comments or append_comment:
-        raw = _load_with_comments(source, strict=strict)
+        input_count = 0
+
+        def counted_rows():
+            nonlocal input_count
+            for net, comment in _load_with_comments(source, strict=strict):
+                input_count += 1
+                yield net, comment
+
+        raw = counted_rows()
         if append_comment:
             raw = (
                 (net, apply_append_comment(comment, append_comment, True))
@@ -186,7 +205,7 @@ def run_optimize(
 
         return OptimizeResult(
             keep_comments=True,
-            input_count=len(commented),
+            input_count=input_count,
             output_count=len(commented),
             commented_prefixes=commented,
             formatted_text=formatted_text,
@@ -208,6 +227,7 @@ def run_optimize(
 
     return OptimizeResult(
         keep_comments=False,
+        prefixes=result_list,
         input_count=input_count,
         output_count=len(result_list),
         formatted_text=formatted_text,
@@ -367,19 +387,20 @@ def run_merge(
     strict: bool = False,
 ) -> MergeResult:
     """Merge two sources. In comment mode Source 2 comments are preserved; Source 1 may get an append-comment."""
+    audit = MergeAuditBuilder(keep_comments)
     if keep_comments:
         unique_map: dict[str, str] = {}
         annotation = normalize_comment(append_comment)
 
         # Source 2 = existing (old/base) list.
-        for ip, comment in _load_with_comments(source2, strict=strict):
+        for ip, comment in audit.read(source2, 2, strict=strict):
             ip_str = str(ip)
             if ip_str not in unique_map:
                 unique_map[ip_str] = comment
 
         # Source 1 = incoming (new) list. Marker is applied to every Source 1
         # prefix, including duplicates already present in Source 2.
-        for ip, comment in _load_with_comments(source1, strict=strict):
+        for ip, comment in audit.read(source1, 1, strict=strict):
             ip_str = str(ip)
 
             if annotation:
@@ -420,25 +441,28 @@ def run_merge(
             total_count=len(commented),
             commented_prefixes=commented,
             formatted_text=formatted_text,
+            audit=audit.finish(),
         )
 
-    list1 = list(_load_networks(source1, strict=strict))
-    list2 = list(_load_networks(source2, strict=strict))
-
-    result = list(
-        process_prefixes(
-            list1 + list2,
-            sort=True,
-            remove_nested=True,
-            aggregate=True,
-        )
-    )
+    # Read OLD first for provenance; preserve the original pipeline input order.
+    list2 = [net for net, _ in audit.read(source2, 2, strict=strict)]
+    list1 = [net for net, _ in audit.read(source1, 1, strict=strict)]
+    # The same pipeline stages, separated only to report their individual
+    # reductions. Keep-comments never enters either of these stages.
+    unnested = list(process_prefixes(
+        list1 + list2, sort=True, remove_nested=True, aggregate=False,
+    ))
+    result = aggregate_networks(unnested)
     formatted_text = format_prefixes(result, fmt)
 
     return MergeResult(
         keep_comments=False,
         total_count=len(result),
         formatted_text=formatted_text,
+        audit=audit.finish(
+            nested_removed=audit.unique_prefix_count - len(unnested),
+            aggregation_reduction=len(unnested) - len(result),
+        ),
     )
 
 
@@ -448,16 +472,23 @@ def run_intersect(
     strict: bool = False,
     name1: str = "Source A",
     name2: str = "Source B",
+    cancelled=None,
 ) -> IntersectReport:
     """Compute intersections between one/two sources (exact matches and partial overlaps)."""
-    list1 = list(_load_networks(source1, strict=strict))
+    def checked_load(source):
+        from ..core.operations.coverage import ComparisonCancelled
+        for index, net in enumerate(_load_networks(source, strict=strict)):
+            if index % 512 == 0 and cancelled and cancelled():
+                raise ComparisonCancelled()
+            yield net
+    list1 = list(checked_load(source1))
     self_mode = source2 is None
 
     if self_mode:
         list2 = list1
         name2 = name1
     else:
-        list2 = list(_load_networks(source2, strict=strict))
+        list2 = list(checked_load(source2))
 
     volume1 = count_unique_ips(list1)
     volume2 = volume1 if self_mode else count_unique_ips(list2)
@@ -466,7 +497,11 @@ def run_intersect(
 
     if self_mode:
         common: set[IPNet] = set()
-        raw_overlaps = find_self_overlaps(sorted1)
+        from ..core.operations.self_overlap import summarize_self_overlaps
+        raw_overlaps, overlap_count, participants, shared = summarize_self_overlaps(
+            sorted1, cancelled=cancelled
+        )
+        common = shared
     else:
         set1 = set(list1)
         set2 = set(list2)
@@ -496,7 +531,7 @@ def run_intersect(
     all_results = list(common)
     for sub, parent, _, _ in partial_overlaps:
         all_results.extend([sub, parent])
-    all_results = sort_networks(list(set(all_results)))
+    all_results = sort_networks(list(participants if self_mode else set(all_results)))
 
     return IntersectReport(
         exact_matches=sort_networks(list(common)),
@@ -509,6 +544,7 @@ def run_intersect(
         all_a_in_b=(volume1 > 0 and volume_intersection == volume1),
         all_b_in_a=(volume2 > 0 and volume_intersection == volume2),
         self_mode=self_mode,
+        overlap_count=overlap_count if self_mode else len(raw_overlaps),
         name1=name1,
         name2=name2,
         all_results=all_results,
@@ -590,6 +626,8 @@ def run_exclude(
         comments_map: dict[IPNet, str] = {}
 
         for net, comm in _load_with_comments(source, strict=strict):
+            if (ipv4_only and net.version != 4) or (ipv6_only and net.version != 6):
+                continue
             source_prefixes.append(net)
             if comm:
                 comments_map[net] = comm
@@ -800,9 +838,15 @@ def run_multi_intersect(
     all_prefixes = [ipaddress.ip_network(key, strict=False) for key in freq]
     all_prefixes = sort_networks(all_prefixes)
 
-    intersection_volume = (
-        count_unique_ips(all_prefixes) if all_prefixes else 0
-    )
+    # True common address space across all sources, not the union.
+    common_space = lists[0]
+    for other in lists[1:]:
+        overlaps = find_two_list_overlaps(common_space, other)
+        common_space = list(process_prefixes(
+            (a if a.prefixlen >= b.prefixlen else b for a, b in overlaps),
+            sort=True, remove_nested=True, aggregate=True,
+        ))
+    intersection_volume = count_unique_ips(common_space) if common_space else 0
 
     filtered = [
         net for net in all_prefixes

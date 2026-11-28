@@ -5,7 +5,6 @@ annotation via the append-comment controls.
 
 
 from typing import Any
-from pathlib import Path
 
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -17,16 +16,17 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
-from .base_operation_tab import BaseOperationTab
+from ..comparison_worker import ComparisonThread as Worker
 from ..models import MergeResult
 from ..services import run_merge
 from ..widgets.comment_options import CommentAnnotationMixin
 from ..widgets.input_panel import InputPanel
-from ..widgets.options_group import OptionsGroup
-from ..workers import Worker
+from ..widgets.merge_panel import MergePanel
+from ..widgets.workspace_options import WorkspaceOptions as OptionsGroup
+from .workspace_operation_tab import WorkspaceOperationTab
 
 
-class MergeTab(BaseOperationTab, CommentAnnotationMixin):
+class MergeTab(WorkspaceOperationTab, CommentAnnotationMixin):
 
     """Combine two prefix lists with comment preservation/annotation."""
 
@@ -34,6 +34,7 @@ class MergeTab(BaseOperationTab, CommentAnnotationMixin):
         """Set up the widget, build its UI and wire up signals."""
         super().__init__()
         self._init_ui()
+        self._finish_workspace()
 
     def _init_ui(self) -> None:
         """Construct and lay out all child widgets for this tab."""
@@ -118,7 +119,9 @@ class MergeTab(BaseOperationTab, CommentAnnotationMixin):
         run_row.addWidget(self.run_button)
         self.control_layout.addLayout(run_row)
 
-        self._setup_splitter(self.output_panel)
+        self.merge_panel = MergePanel(self.output_panel)
+        self.output_panel.clear_button.clicked.connect(self.merge_panel.clear_audit)
+        self._setup_splitter(self.merge_panel)
 
         self.keep_comments.toggled.connect(self._update_options_state)
         self.append_comment.textChanged.connect(self._update_options_state)
@@ -151,10 +154,19 @@ class MergeTab(BaseOperationTab, CommentAnnotationMixin):
 
     def _run_merge(self) -> None:
         """Collect options and launch the background worker."""
+        if self._is_running or self._shutting_down:
+            return
         source1 = self.input_a.get_data_source()
         source2 = self.input_b.get_data_source()
         if source1 is None or source2 is None:
             return
+        # get_data_source() trims the complete document for legacy operations;
+        # audit locations/text must refer to the actual editor, including its
+        # leading blank lines and indentation on the first/last input rows.
+        if self.input_a.text_mode_radio.isChecked():
+            source1 = self.input_a.text_edit.toPlainText()
+        if self.input_b.text_mode_radio.isChecked():
+            source2 = self.input_b.text_edit.toPlainText()
 
         keep_comments = self.keep_comments.isChecked()
         append_comment = self.get_append_comment()
@@ -166,9 +178,10 @@ class MergeTab(BaseOperationTab, CommentAnnotationMixin):
             self.output_panel.set_text(
                 "Error: Cannot use keep-comments with CSV format."
             )
-            self.progress_panel.set_status("Error")
+            self.progress_panel.set_state("Error", "Error")
             return
 
+        self.merge_panel.clear_audit()
         worker = Worker(
             run_merge,
             source1,
@@ -179,14 +192,15 @@ class MergeTab(BaseOperationTab, CommentAnnotationMixin):
             keep_existing,
             strict,
         )
-        worker.signals.result.connect(self._on_merge_result)
+        self._connect_result(worker, self._on_merge_result)
         worker.signals.error.connect(self._on_error)
         self._start_worker(worker, "Merging...")
 
     def _on_merge_result(self, result: MergeResult) -> None:
         """Handle the merge result event."""
         self._expand_output()
-        self.output_panel.set_text(result.formatted_text)
+        self.output_panel.set_text(result.formatted_text, preserve_markup=True)
+        self.merge_panel.set_result(result)
         self.progress_panel.set_status(
             f"Done. Total prefixes: {result.total_count}"
         )
@@ -194,6 +208,13 @@ class MergeTab(BaseOperationTab, CommentAnnotationMixin):
         # displayed; drop it so the garbage collector can free the networks.
         result.commented_prefixes.clear()
 
+
+    def _on_error_cleanup(self):
+        self.merge_panel.clear_audit()
+
+    def _graceful_shutdown(self):
+        self.merge_panel.shutdown()
+        super()._graceful_shutdown()
 
     def _swap_sources(self) -> None:
         state_a = self.input_a.save_state()
@@ -204,10 +225,8 @@ class MergeTab(BaseOperationTab, CommentAnnotationMixin):
 
     def trigger_open(self) -> None:
         """Programmatically open a file for this tab (used by Ctrl+O)."""
-        if self.input_a.get_data_source() is None:
-            self.input_a.browse_button.click()
-            return
-        self.input_b.browse_button.click()
+        self._set_inputs_visible(True, manual=True)
+        self._tabbed_inputs[self.source_tabs.currentIndex()].browse_button.click()
 
     def trigger_run(self) -> None:
         """Programmatically run this tab's operation (used by Ctrl+R)."""
@@ -216,16 +235,19 @@ class MergeTab(BaseOperationTab, CommentAnnotationMixin):
 
     def save_settings(self) -> dict:
         """Serialise this tab's widget state for persistence."""
-        return {
+        return self._save_workspace_settings({
             "keep_comments": self.keep_comments.isChecked(),
             "append_comment": self.append_comment.text(),
             "keep_existing_comments": self.keep_existing_comments.isChecked(),
             "output_format": self.output_format.currentText(),
             "strict": self.strict.isChecked(),
-        }
+        })
 
     def load_settings(self, state: dict) -> None:
         """Restore widget state previously saved by save_settings."""
+        if not isinstance(state, dict) or self._is_running:
+            return
+        self._load_workspace_settings(state)
         if not state:
             return
         self.keep_comments.setChecked(state.get("keep_comments", False))

@@ -118,8 +118,11 @@ class DetachableWidgetManager:
 
         self.widget.setParent(None)
 
-        self.popup_window.close()
-        self.popup_window = None
+        popup = self.popup_window
+        self.popup_window = None  # Clear before close: the close filter calls attach.
+        popup.removeEventFilter(popup)
+        popup.close()
+        popup.deleteLater()
 
         # Re-insert at the remembered location.
         if self.is_splitter and self.original_splitter:

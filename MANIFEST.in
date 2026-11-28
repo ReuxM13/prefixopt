@@ -1,0 +1,9 @@
+include src/prefixopt/gui/icon.ico
+include src/prefixopt/gui/icon.png
+include src/prefixopt/gui/resources.qrc
+include static/prefixopt-icon-source.png
+include tools/build_icons.py
+include packaging/gui_entry.py
+include packaging/prefixopt-gui.spec
+
+recursive-include src/prefixopt/gui/ui_assets *.svg

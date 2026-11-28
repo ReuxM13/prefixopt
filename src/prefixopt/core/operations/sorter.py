@@ -11,9 +11,8 @@ algorithms: they rely on a parent network appearing before its children and
 on adjacent networks being neighbours in the sequence.
 """
 
-from typing import Iterable, List, Union
-
 from ipaddress import IPv4Network, IPv6Network
+from typing import Iterable, List, Union
 
 
 def sort_networks(

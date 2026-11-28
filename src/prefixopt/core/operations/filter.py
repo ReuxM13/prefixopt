@@ -7,9 +7,8 @@ attributes already provided by the standard-library :mod:`ipaddress` module
 (``is_private``, ``is_loopback``, etc.).
 """
 
-from typing import Iterable, Iterator, Union
-
 from ipaddress import IPv4Network, IPv6Network
+from typing import Iterable, Iterator, Union
 
 
 def filter_special(

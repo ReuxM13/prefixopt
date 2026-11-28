@@ -13,7 +13,7 @@ The panel exposes :meth:`get_data_source`, which returns either a ``Path``
 from pathlib import Path
 from typing import Optional, Union
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFileDialog,
@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QRadioButton,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -43,6 +44,7 @@ class InputPanel(QWidget):
     # Emitted whenever the selected source changes (mode switch, file chosen,
     # text edited, etc.). Tabs use it to enable/disable the Run button.
     source_changed = Signal()
+    layout_changed = Signal()
 
     def __init__(
         self,
@@ -62,6 +64,13 @@ class InputPanel(QWidget):
         self._group_box: Optional[QGroupBox] = None
         self._init_ui()
 
+    def event(self, event):
+        result = super().event(event)
+        if (getattr(self, "_compact", False)
+                and event.type() in (QEvent.ParentChange, QEvent.Show)):
+            self.layout_changed.emit()
+        return result
+
     def title(self) -> str:
         """Return the panel's current group-box title."""
         return self._group_box.title() if self._group_box else self._title
@@ -70,6 +79,49 @@ class InputPanel(QWidget):
         """Update the panel's title (used to show a selected file name)."""
         if self._group_box:
             self._group_box.setTitle(new_title)
+
+    def set_detachable(self, enabled: bool) -> None:
+        """Allow workspace layouts to keep their selected editor docked."""
+        if self._detach_btn is not None:
+            self._detach_btn.setVisible(enabled)
+
+    def set_compact(self, compact: bool = True) -> None:
+        """Use one input toolbar in horizontal workspaces; retain Pop out."""
+        if not compact or getattr(self, "_compact", False):
+            return
+        self._compact = True
+        group_layout = self._group_box.layout()
+        toolbar = group_layout.itemAt(0).layout()
+        mode_layout = group_layout.itemAt(1).layout()
+        toolbar.removeWidget(self._detach_btn)
+        mode_layout.addWidget(self._detach_btn)
+        # Leave the empty layout owned by Qt. Taking/deleting its temporary
+        # QLayoutItem wrapper can invalidate the layout during Python GC.
+        toolbar.setSpacing(0)
+        self.text_edit.setMinimumHeight(130)
+        self.text_edit.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.file_path_edit.setMinimumWidth(50)
+        self.file_path_edit.setToolTip(self.file_path_edit.text())
+        self.file_path_edit.textChanged.connect(self.file_path_edit.setToolTip)
+        self.file_page.layout().setAlignment(Qt.AlignTop)
+        self._update_compact_geometry()
+
+    def _update_compact_geometry(self):
+        if not getattr(self, "_compact", False):
+            return
+        text_mode = self.text_mode_radio.isChecked()
+        if text_mode:
+            self.stack.setMinimumHeight(0)
+            self.stack.setMaximumHeight(16777215)
+            self.stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+            self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        else:
+            # QStackedWidget otherwise takes the hidden text page's large
+            # size hint and stretches the file label/path apart.
+            self.stack.setFixedHeight(self.file_page.sizeHint().height())
+            self.stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.updateGeometry()
 
     def display_name(self) -> Optional[str]:
         """Return the file name of the selected file, or None in text mode."""
@@ -129,7 +181,7 @@ class InputPanel(QWidget):
         file_row.addWidget(self.recent_button)
 
         self.drop_hint = QLabel("You can drag and drop a file here.")
-        self.drop_hint.setStyleSheet("color: gray;")
+        self.drop_hint.setProperty("role", "description")
 
         file_layout.addWidget(QLabel(self._file_label))
         file_layout.addLayout(file_row)
@@ -139,12 +191,20 @@ class InputPanel(QWidget):
         self.text_page = QWidget()
         text_layout = QVBoxLayout(self.text_page)
 
-        self.text_edit = QPlainTextEdit()
+        from .prefix_editor import PrefixEditor
+        self.text_edit = PrefixEditor()
+        from .prefix_highlighter import PrefixHighlighter
+        self._prefix_highlighter = PrefixHighlighter(self.text_edit)
         self.text_edit.setPlaceholderText(self._text_placeholder)
         # Any keystroke counts as a source change.
         self.text_edit.textChanged.connect(self.source_changed.emit)
 
         text_layout.addWidget(self.text_edit)
+        self.cursor_hint = QLabel("Ln 1 · Col 1")
+        self.cursor_hint.setProperty("role", "description")
+        self.cursor_hint.setWordWrap(True)
+        text_layout.addWidget(self.cursor_hint)
+        self.text_edit.cursorPositionChanged.connect(self._update_cursor_hint)
 
         self.stack.addWidget(self.file_page)
         self.stack.addWidget(self.text_page)
@@ -162,12 +222,19 @@ class InputPanel(QWidget):
         # The detach manager handles the pop-out/in behaviour.
         self._detach_manager = DetachableWidgetManager(self, self._detach_btn)
 
+    def _update_cursor_hint(self):
+        cursor = self.text_edit.textCursor()
+        hint = self.text_edit.block_hints.get(cursor.blockNumber(), "")
+        self.cursor_hint.setText(f"Ln {cursor.blockNumber() + 1:,} · Col {cursor.positionInBlock() + 1:,}" +
+                                 (" · " + hint if hint else ""))
+
     def _update_mode(self) -> None:
         """Switch the stacked page based on the selected radio button."""
         if self.file_mode_radio.isChecked():
             self.stack.setCurrentWidget(self.file_page)
         else:
             self.stack.setCurrentWidget(self.text_page)
+        self._update_compact_geometry()
         self.source_changed.emit()
 
     def _browse_file(self) -> None:

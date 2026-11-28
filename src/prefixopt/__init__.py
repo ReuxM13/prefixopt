@@ -23,17 +23,17 @@ The central type used everywhere is ``IPNet`` (an alias for
 """
 
 from .api import (
-    load,
-    optimize,
     add,
-    exclude,
+    check,
     diff,
-    merge,
-    intersect,
+    exclude,
     filter,
+    intersect,
+    load,
+    merge,
+    optimize,
     split,
     stats,
-    check,
 )
 from .core.ip_utils import IPNet
 

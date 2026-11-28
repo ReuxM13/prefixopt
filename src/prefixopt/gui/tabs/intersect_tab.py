@@ -1,627 +1,653 @@
-"""
-Intersect tab: analyses overlaps within one source or across multiple sources.
-Dynamically adds/removes source panels; produces HTML reports with coverage
-metrics and a presence matrix for 3+ sources.
-"""
+"""Intersection GUI: address-space differences for 2+ sources; legacy self-check."""
 
-
-from typing import Any, List, Tuple
-from .. import LOG_DIR
-import logging
+import weakref
+from html import escape
 from pathlib import Path
 
-from PySide6.QtGui import QPalette
+from PySide6.QtCore import QSize, Qt, QTimer, Slot
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
-    QScrollArea,
+    QSizePolicy,
+    QSplitter,
+    QStackedWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from .base_operation_tab import BaseOperationTab
-from ..models import IntersectReport, MultiIntersectReport
+from ..comparison import run_coverage
+from ..comparison_worker import ComparisonThread
 from ..output_formatter import format_prefixes
-from ..services import run_intersect, run_multi_intersect
+from ..services import run_intersect
+from ..typography import TITLE_PT, font_style
+from ..widgets.comparison_panel import ComparisonPanel
 from ..widgets.input_panel import InputPanel
 from ..widgets.split_output_panel import SplitOutputPanel
-from ..workers import Worker
-
-from ...core.ip_utils import IPNet
-
-logger = logging.getLogger("prefixopt.gui.tab.intersect")
-
-_MAX_REPORT_ROWS = 500
-
-
-def _build_report_css(dark: bool) -> str:
-    if dark:
-        c = {
-            "body_bg": "#1e1e1e",
-            "body_text": "#e0e0e0",
-            "h2": "#569cd6",
-            "h3": "#4ec9b0",
-            "th_bg": "#2d2d30",
-            "th_text": "#9cdcfe",
-            "td_border": "#3a3a3a",
-            "th_border": "#444",
-            "row_even": "#252526",
-            "row_odd": "#1e1e1e",
-            "yes": "#4ec9b0",
-            "no": "#666",
-            "exact": "#569cd6",
-            "partial": "#ce9178",
-            "warn": "#d7ba7d",
-            "stat_value": "#b5cea8",
-            "muted": "#808080",
-        }
-    else:
-        c = {
-            "body_bg": "#ffffff",
-            "body_text": "#1e1e1e",
-            "h2": "#0078d4",
-            "h3": "#107c10",
-            "th_bg": "#f0f0f0",
-            "th_text": "#0078d4",
-            "td_border": "#e0e0e0",
-            "th_border": "#d0d0d0",
-            "row_even": "#f9f9f9",
-            "row_odd": "#ffffff",
-            "yes": "#107c10",
-            "no": "#b0b0b0",
-            "exact": "#0078d4",
-            "partial": "#a31515",
-            "warn": "#d7ba7d",
-            "stat_value": "#107c10",
-            "muted": "#6e6e6e",
-        }
-
-    return f"""
-<style>
-    body {{
-        font-family: Consolas, "Courier New", monospace;
-        font-size: 10pt;
-        color: {c["body_text"]};
-        background-color: {c["body_bg"]};
-        margin: 6px;
-    }}
-    h2 {{
-        color: {c["h2"]};
-        margin: 10px 0 6px 0;
-        font-size: 11pt;
-        border-bottom: 1px solid #444;
-        padding-bottom: 4px;
-    }}
-    h3 {{
-        color: {c["h3"]};
-        margin: 8px 0 4px 0;
-        font-size: 10pt;
-    }}
-    table {{
-        border-collapse: collapse;
-        margin: 4px 0 10px 0;
-        width: 100%;
-    }}
-    th {{
-        background-color: {c["th_bg"]};
-        color: {c["th_text"]};
-        text-align: left;
-        padding: 4px 8px;
-        border: 1px solid {c["th_border"]};
-        font-weight: bold;
-    }}
-    td {{
-        padding: 3px 8px;
-        border: 1px solid {c["td_border"]};
-    }}
-    tr:nth-child(even) {{ background-color: {c["row_even"]}; }}
-    tr:nth-child(odd) {{ background-color: {c["row_odd"]}; }}
-    .yes {{ color: {c["yes"]}; font-weight: bold; }}
-    .no {{ color: {c["no"]}; }}
-    .exact {{ color: {c["exact"]}; }}
-    .partial {{ color: {c["partial"]}; }}
-    .warn {{ color: {c["warn"]}; }}
-    .stat-value {{ color: {c["stat_value"]}; font-weight: bold; }}
-    .muted {{ color: {c["muted"]}; }}
-    p {{ margin: 3px 0; }}
-</style>
-"""
-
-
-def _fmt_count(count: int) -> str:
-    return f"{count:,}"
+from .base_operation_tab import BaseOperationTab
 
 
 class IntersectTab(BaseOperationTab):
+    """Find precise missing address fragments, regardless of source count."""
 
-    """Analyse overlaps within one list or across multiple sources."""
-
-    def __init__(self) -> None:
-        """Set up the widget, build its UI and wire up signals."""
+    def __init__(self):
         super().__init__()
-        self._source_panels: list[InputPanel] = []
-        self._sources: list = []
-        self._names: list[str] = []
-        self._init_ui()
+        self._shutting_down = False
+        self._cancel_requested = False
+        self._source_panels = []
+        self._ready = {}
+        self._source_names = {}
+        self._sources = []
+        self._names = []
+        self._ui_ready = False
+        self._has_result = False
+        self._inputs_revision = 0
+        self._run_revision = 0
+        self._stale = False
+        self._sidebar_width = 340
+        self._workspace_sizes = [340, 960]
+        self._source_sizes = [180, 440]
+        self._source_layout_custom = False
+        self._user_toggled_sources = False
+        self._auto_collapsed = False
 
-    @property
-    def _error_display_widget(self) -> QWidget:
-        return self.split_output
+        # Keep the shared lifecycle, but replace its vertical/scrolling layout.
+        self.scroll_area.takeWidget()
+        self.scroll_area.setParent(self)
+        self.scroll_area.hide()
+        self.output_panel.setParent(self)
+        self.output_panel.hide()
+        self.control_widget.setMinimumWidth(280)
+        self.control_layout.setSpacing(8)
 
-    def get_split_output_panel(self):
-        """Return the SplitOutputPanel used for the report/output."""
-        return self.split_output
-
-
-    def _on_error_cleanup(self) -> None:
-        """Handle the error cleanup event."""
-        self.split_output.set_output_text("")
-
-    def _init_ui(self) -> None:
-        """Construct and lay out all child widgets for this tab."""
-        desc = QLabel(
-            "Find common prefixes across multiple sources.\n"
-            "1 source - self-check (internal overlaps)\n"
-            "2 sources - side-by-side comparison with coverage\n"
-            "3+ sources - presence matrix"
-        )
-        desc.setProperty("role", "description")
-        desc.setWordWrap(True)
-        self.control_layout.addWidget(desc)
-
-        scroll = QScrollArea()
-        scroll_widget = QWidget()
-        self.source_layout = QVBoxLayout(scroll_widget)
-        scroll.setWidget(scroll_widget)
-        scroll.setWidgetResizable(True)
-        self.control_layout.addWidget(scroll)
-
-        btn_layout = QHBoxLayout()
-        self.add_btn = QPushButton("Add Source")
-        self.add_btn.clicked.connect(self._add_source_panel)
-        self.remove_btn = QPushButton("Remove Source")
-        self.remove_btn.clicked.connect(self._remove_source_panel)
-        btn_layout.addWidget(self.add_btn)
-        btn_layout.addWidget(self.remove_btn)
-        btn_layout.addStretch()
-        self.control_layout.addLayout(btn_layout)
-
-        self.strict = QCheckBox("Strict mode")
-        self.strict.setToolTip(
-            "Reject prefixes with incorrect subnet masks"
-        )
-        self.control_layout.addWidget(self.strict)
-
-        run_row = QHBoxLayout()
+        toolbar = QHBoxLayout()
+        title = QLabel("Intersect")
+        title.setStyleSheet(font_style(TITLE_PT, bold=True))
+        toolbar.addWidget(title)
+        self.sources_toggle = QToolButton()
+        self.sources_toggle.setText("Sources")
+        self.sources_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.sources_toggle.setCheckable(True)
+        self.sources_toggle.setChecked(True)
+        self.sources_toggle.setArrowType(Qt.LeftArrow)
+        self.sources_toggle.setToolTip("Show or hide sources without discarding input")
+        self.sources_toggle.toggled.connect(self._toggle_sources)
+        toolbar.addWidget(self.sources_toggle)
+        toolbar.addStretch()
         self.run_button = QPushButton("Run Intersect")
         self.run_button.setProperty("primary", True)
         self.run_button.setToolTip("Ctrl+R")
-        run_row.addStretch()
-        run_row.addWidget(self.run_button)
-        self.control_layout.addLayout(run_row)
+        self.cancel_run_button = QPushButton("Cancel")
+        self.cancel_run_button.setEnabled(False)
+        self.cancel_run_button.hide()
+        self.cancel_run_button.clicked.connect(self._cancel_current_worker)
+        toolbar.addWidget(self.run_button)
+        toolbar.addWidget(self.cancel_run_button)
+        self.root_layout.addLayout(toolbar)
 
+        navigation = QWidget()
+        nav_layout = QVBoxLayout(navigation)
+        nav_layout.setContentsMargins(0, 0, 0, 0)
+        self.sources_label = QLabel("Sources")
+        nav_layout.addWidget(self.sources_label)
+        self.source_list = QListWidget()
+        self.source_list.setTextElideMode(Qt.ElideMiddle)
+        self.source_list.setMinimumHeight(85)
+        self.source_list.currentRowChanged.connect(self._select_source)
+        self.source_list.itemDoubleClicked.connect(lambda _item: self._rename_source())
+        self.source_list.setToolTip("Double-click or press F2 to rename a source")
+        self.rename_shortcut = QShortcut(QKeySequence("F2"), self.source_list)
+        self.rename_shortcut.setContext(Qt.WidgetShortcut)
+        self.rename_shortcut.activated.connect(self._rename_source)
+        nav_layout.addWidget(self.source_list, 1)
+        buttons = QHBoxLayout()
+        self.add_btn = QPushButton("+ Add")
+        self.remove_btn = QPushButton("Remove")
+        self.rename_btn = QPushButton("Rename…")
+        self.rename_btn.setToolTip("Rename the selected source (F2 or double-click)")
+        self.rename_btn.clicked.connect(self._rename_source)
+        self.add_btn.clicked.connect(self._add_source_panel)
+        self.remove_btn.clicked.connect(self._remove_source_panel)
+        buttons.addWidget(self.add_btn)
+        buttons.addWidget(self.remove_btn)
+        buttons.addWidget(self.rename_btn)
+        buttons.addStretch()
+        nav_layout.addLayout(buttons)
+        self.source_stack = QStackedWidget()
+        self.source_stack.setMinimumWidth(0)
+        self.source_splitter = QSplitter(Qt.Vertical)
+        self.source_splitter.setChildrenCollapsible(False)
+        self.source_splitter.addWidget(navigation)
+        self.source_splitter.addWidget(self.source_stack)
+        self.source_splitter.setStretchFactor(0, 0)
+        self.source_splitter.setStretchFactor(1, 1)
+        self.source_splitter.splitterMoved.connect(self._source_splitter_moved)
+        self.control_layout.addWidget(self.source_splitter, 1)
+        self.strict = QCheckBox("Strict mode")
+        self.strict.setToolTip("Reject network prefixes with host bits set")
+        self.strict.toggled.connect(self._mark_inputs_changed)
+        self.control_layout.addWidget(self.strict)
+
+        self.comparison = ComparisonPanel()
         self.split_output = SplitOutputPanel(
-            report_title="Intersection report",
-            output_title="Common prefixes",
+            report_title="Internal overlap report",
+            output_title="Participating prefixes",
         )
-        self._setup_splitter(self.split_output)
-
-        self.splitter.setStretchFactor(0, 9)
+        self.result_stack = QStackedWidget()
+        self.result_stack.addWidget(self.comparison)
+        self.result_stack.addWidget(self.split_output)
+        result_area = QWidget()
+        result_area.setMinimumWidth(0)
+        result_area.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        result_layout = QVBoxLayout(result_area)
+        result_layout.setContentsMargins(0, 0, 0, 0)
+        self.stale_banner = QLabel(
+            "Inputs changed — run Intersect again. Copy and export are disabled."
+        )
+        self.stale_banner.setWordWrap(True)
+        self.stale_banner.setStyleSheet(
+            "background:#513b13;color:#ffd28c;padding:8px;border-radius:4px;"
+        )
+        self.stale_banner.hide()
+        result_layout.addWidget(self.stale_banner)
+        result_layout.addWidget(self.result_stack, 1)
+        self.splitter = QSplitter(Qt.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.addWidget(self.control_widget)
+        self.splitter.addWidget(result_area)
+        self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
-
+        self.splitter.splitterMoved.connect(self._remember_sidebar_width)
+        self.root_layout.addWidget(self.splitter, 1)
+        self.progress_panel.cancel_button.hide()
+        self.root_layout.addWidget(self.progress_panel)
         self._add_source_panel()
         self._add_source_panel()
-
+        self.source_list.setCurrentRow(0)
+        self._ui_ready = True
         self.run_button.clicked.connect(self._run_intersect)
-        self._update_run_state()
+        QApplication.instance().aboutToQuit.connect(self._graceful_shutdown)
+        QTimer.singleShot(0, self._apply_initial_sizes)
 
-    def _is_dark_theme(self) -> bool:
-        bg = self.palette().color(QPalette.ColorRole.Window)
-        luminance = 0.299 * bg.redF() + 0.587 * bg.greenF() + 0.114 * bg.blueF()
-        return luminance < 0.5
+    @property
+    def _error_display_widget(self):
+        return self.result_stack.currentWidget()
 
-    def _update_panel_title(self, panel: InputPanel) -> None:
-        file_name = panel.display_name()
-        if file_name:
-            panel.set_title(file_name)
+    def get_split_output_panel(self):
+        # Hidden stacked widgets can report zero sizes; never persist those.
+        return (
+            self.split_output
+            if self.result_stack.currentWidget() is self.split_output
+            else None
+        )
+
+    def get_splitter_widget(self):
+        # Own versioned settings avoid applying legacy vertical splitter sizes.
+        return None
+
+    def _apply_initial_sizes(self):
+        self.splitter.setSizes(self._workspace_sizes)
+        self._resize_source_navigation()
+        self._set_sources_visible(self.sources_toggle.isChecked(), manual=False)
+
+    def _source_splitter_moved(self, *_):
+        self._source_layout_custom = True
+
+    def _resize_source_navigation(self):
+        if self._source_layout_custom:
+            self.source_splitter.setSizes(self._source_sizes)
+        else:
+            height = min(330, 65 + 48 * len(self._source_panels))
+            self.source_splitter.setSizes(
+                [height, max(200, self.source_splitter.height() - height)]
+            )
+
+    def _remember_sidebar_width(self, *_):
+        if self.sources_toggle.isChecked() and self.splitter.sizes()[0] > 0:
+            self._sidebar_width = self.splitter.sizes()[0]
+
+    def _toggle_sources(self, visible):
+        self._set_sources_visible(visible)
+
+    def _set_sources_visible(self, visible, manual=True):
+        if manual:
+            self._user_toggled_sources = True
+            self._auto_collapsed = False
+        if not visible and self.control_widget.isVisible():
+            width = self.splitter.sizes()[0]
+            if width > 0:
+                self._sidebar_width = width
+        self.sources_toggle.blockSignals(True)
+        self.sources_toggle.setChecked(visible)
+        self.sources_toggle.setArrowType(Qt.LeftArrow if visible else Qt.RightArrow)
+        self.sources_toggle.blockSignals(False)
+        self.control_widget.setVisible(visible)
+        if visible:
+            total = max(self.splitter.width(), 640)
+            width = min(self._sidebar_width, max(280, total - 400))
+            self.splitter.setSizes([width, max(1, total - width)])
+
+    def _adapt_width(self):
+        if not self._has_result or self._user_toggled_sources:
             return
+        if self.width() < 950 and self.sources_toggle.isChecked():
+            self._set_sources_visible(False, manual=False)
+            self._auto_collapsed = True
+        elif self.width() >= 1100 and self._auto_collapsed:
+            self._set_sources_visible(True, manual=False)
+            self._auto_collapsed = False
 
-        idx = self._source_panels.index(panel) + 1
-        panel.set_title(f"Source {idx}")
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._adapt_width()
 
-    def _add_source_panel(self) -> None:
-        initial_title = f"Source {len(self._source_panels) + 1}"
+    def _expand_output(self):
+        # Results never jump or change the user's manually chosen split ratio.
+        self._result_received = True
+        self._adapt_width()
+
+    def _select_source(self, index):
+        if 0 <= index < len(self._source_panels):
+            self.source_stack.setCurrentIndex(index)
+
+    @staticmethod
+    def _clean_source_name(value):
+        # Keep labels/TSV single-line; empty means automatic Source N/file name.
+        return " ".join(value.split())[:120] if isinstance(value, str) else ""
+
+    def _source_name(self, panel):
+        custom = self._source_names.get(panel, "")
+        if custom:
+            return custom
+        # Naming must not copy/scan a 100k-line pasted document again.
+        source = panel.get_data_source() if panel.file_mode_radio.isChecked() else None
+        return (
+            source.name if isinstance(source, Path)
+            else f"Source {self._source_panels.index(panel) + 1}"
+        )
+
+    def _set_source_name(self, panel, value):
+        if panel not in self._source_panels:
+            return
+        name = self._clean_source_name(value)
+        if name == self._source_names.get(panel, ""):
+            return
+        if name:
+            self._source_names[panel] = name
+        else:
+            self._source_names.pop(panel, None)
+        self._refresh_source(panel)
+        # Old report/copy dialogs must not silently use obsolete names, even
+        # when a rename happens while a comparison is still in flight.
+        self._mark_inputs_changed()
+
+    def _rename_source(self):
+        index = self.source_list.currentRow()
+        if not 0 <= index < len(self._source_panels):
+            return
+        panel = self._source_panels[index]
+        name, accepted = QInputDialog.getText(
+            self, "Rename source", "Source name (empty = automatic):",
+            QLineEdit.Normal, self._source_names.get(panel, self._source_name(panel)),
+        )
+        if accepted:
+            self._set_source_name(panel, name)
+
+    def _add_source_panel(self):
         panel = InputPanel(
-            title=initial_title,
+            title=f"Source {len(self._source_panels) + 1}",
             file_label="Source file",
-            text_placeholder="Paste prefixes here...",
+            text_placeholder="Paste prefixes here…",
         )
-        panel.source_changed.connect(
-            lambda p=panel: self._on_panel_source_changed(p)
-        )
+        panel.set_detachable(False)
+        tab_ref, panel_ref = weakref.ref(self), weakref.ref(panel)
+
+        def source_changed():
+            tab, source_panel = tab_ref(), panel_ref()
+            if tab is not None and source_panel in tab._source_panels:
+                tab._on_panel_source_changed(source_panel)
+
+        panel.source_changed.connect(source_changed)
         self._source_panels.append(panel)
-        self.source_layout.addWidget(panel)
+        self.source_stack.addWidget(panel)
+        self.source_list.addItem(QListWidgetItem())
+        self._refresh_source(panel)
+        self.source_list.setCurrentRow(len(self._source_panels) - 1)
+        if not self._source_layout_custom:
+            self._resize_source_navigation()
         self._update_remove_button_state()
         self._update_run_state()
+        self._mark_inputs_changed()
 
-    def _on_panel_source_changed(self, panel: InputPanel) -> None:
-        """Handle the panel source changed event."""
-        self._update_panel_title(panel)
+    def _refresh_source(self, panel):
+        index = self._source_panels.index(panel)
+        source = panel.get_data_source()
+        self._ready[panel] = source is not None
+        panel.set_title(self._source_names.get(panel) or f"Source {index + 1}")
+        if isinstance(source, Path):
+            name, detail, tooltip = source.name, "File", str(source)
+        elif panel.text_mode_radio.isChecked():
+            name = "Pasted text"
+            lines = panel.text_edit.blockCount()
+            detail = (
+                f"Text · {lines:,} {'line' if lines == 1 else 'lines'}"
+                if source
+                else "Text · empty"
+            )
+            tooltip = f"Source {index + 1}: pasted text"
+        else:
+            name, detail, tooltip = "Choose a file", "File · empty", "No file selected"
+        custom = self._source_names.get(panel)
+        if custom:
+            # Keep the underlying file/text identity visible as a tooltip.
+            tooltip = f"{custom}\n{tooltip}"
+            name = custom
+        item = self.source_list.item(index)
+        item.setText(f"{index + 1} · {name}\n{detail}")
+        item.setToolTip(tooltip)
+        item.setSizeHint(QSize(120, 48))
+        self.sources_label.setText(f"Sources · {len(self._source_panels)}")
+
+    def _on_panel_source_changed(self, panel):
+        self._refresh_source(panel)
         self._update_run_state()
+        self._mark_inputs_changed()
 
-    def _remove_source_panel(self) -> None:
+    def _remove_source_panel(self):
         if len(self._source_panels) <= 1:
             return
-
-        panel = self._source_panels.pop()
-        self.source_layout.removeWidget(panel)
+        index = max(0, self.source_list.currentRow())
+        panel = self._source_panels.pop(index)
+        self._ready.pop(panel, None)
+        self._source_names.pop(panel, None)
+        self.source_stack.removeWidget(panel)
+        self.source_list.takeItem(index)
         panel.deleteLater()
-
-        for i, p in enumerate(self._source_panels):
-            if not p.display_name():
-                p.set_title(f"Source {i + 1}")
-
+        for remaining in self._source_panels:
+            self._refresh_source(remaining)
+        self.source_list.setCurrentRow(min(index, len(self._source_panels) - 1))
+        if not self._source_layout_custom:
+            self._resize_source_navigation()
         self._update_remove_button_state()
         self._update_run_state()
+        self._mark_inputs_changed()
 
-    def _update_remove_button_state(self) -> None:
+    def _update_remove_button_state(self):
         self.remove_btn.setEnabled(len(self._source_panels) > 1)
 
-    def _update_run_state(self, _: Any = None) -> None:
-        """Enable/disable the Run button based on current input validity."""
-        if not self._source_panels:
-            self.run_button.setEnabled(False)
+    def _update_run_state(self, *_):
+        self.run_button.setEnabled(
+            not self._is_running
+            and bool(self._source_panels)
+            and all(self._ready.get(panel, False) for panel in self._source_panels)
+        )
+
+    def _mark_inputs_changed(self, *_):
+        if not self._ui_ready:
             return
+        self._inputs_revision += 1
+        if self._has_result:
+            self._set_stale(True)
+            self.progress_panel.set_state("Stale", "Inputs changed — run Intersect again.")
 
-        for panel in self._source_panels:
-            if panel.get_data_source() is None:
-                self.run_button.setEnabled(False)
-                return
+    def _set_stale(self, stale):
+        self._stale = stale
+        self.stale_banner.setVisible(stale)
+        self.comparison.set_stale(stale)
+        output = self.split_output.get_output_panel()
+        output.set_export_allowed(self._has_result and not stale and not self._is_running)
 
-        self.run_button.setEnabled(True)
+    def _accept_result(self):
+        self._has_result = True
+        self._set_stale(self._inputs_revision != self._run_revision)
+        self.progress_panel.set_state("Stale" if self._stale else "Ready")
 
-    def _run_intersect(self) -> None:
-        """Collect options and launch the background worker."""
-        self._sources = []
-        self._names = []
+    def _set_running_state(self, status_text):
+        if not super()._set_running_state(status_text):
+            return False
+        self.run_button.setEnabled(False)
+        self.cancel_run_button.setEnabled(True)
+        self.cancel_run_button.show()
+        return True
 
-        for i, panel in enumerate(self._source_panels):
-            src = panel.get_data_source()
-            if src is None:
-                return
-            self._sources.append(src)
-            name = panel.display_name() or f"Source {i + 1}"
-            self._names.append(name)
+    def _restore_idle_state(self):
+        super()._restore_idle_state()
+        self._set_stale(self._stale)
+        self.cancel_run_button.setEnabled(False)
+        self.cancel_run_button.hide()
+        self._update_run_state()
 
-        strict = self.strict.isChecked()
-        n = len(self._sources)
-
-        if n <= 2:
-            source2 = self._sources[1] if n == 2 else None
-            name2 = self._names[1] if n == 2 else self._names[0]
-            worker = Worker(
+    def _run_intersect(self):
+        if self._is_running or self._shutting_down:
+            return
+        self._sources = [panel.get_data_source() for panel in self._source_panels]
+        if not self._sources or any(source is None for source in self._sources):
+            return
+        self._names = [self._source_name(panel) for panel in self._source_panels]
+        self._cancel_requested = False
+        self._run_revision = self._inputs_revision
+        self._has_result = False
+        self._set_stale(False)
+        self.comparison.clear_report()
+        self.split_output.clear_output()
+        if len(self._sources) == 1:
+            self.result_stack.setCurrentWidget(self.split_output)
+            worker = ComparisonThread(
                 run_intersect,
                 self._sources[0],
-                source2,
-                strict,
-                self._names[0],
-                name2,
+                strict=self.strict.isChecked(),
+                name1=self._names[0],
             )
-            worker.signals.result.connect(self._on_two_source_result)
+            worker.kwargs["cancelled"] = worker.is_cancelled
+            worker.signals.result.connect(self._on_self_result)
         else:
-            worker = Worker(
-                run_multi_intersect,
-                *self._sources,
-                strict=strict,
-                source_names=self._names,
+            self.result_stack.setCurrentWidget(self.comparison)
+            self.comparison.set_report_text("Comparing address space…")
+            worker = ComparisonThread(
+                run_coverage, self._sources, self._names, strict=self.strict.isChecked()
             )
-            worker.signals.result.connect(self._on_multi_result)
-
-        worker.signals.error.connect(self._on_error)
-        self._start_worker(worker, "Calculating intersections...")
-
-    def _build_self_intersect_html(self, report: IntersectReport) -> str:
-        css = _build_report_css(self._is_dark_theme())
-        parts = [css]
-        parts.append(f"<h2>Self-Intersection Report: {report.name1}</h2>")
-        parts.append(
-            f'<p>Unique IPs: <span class="stat-value">'
-            f"{_fmt_count(report.volume1)}</span></p>"
+            worker.kwargs["cancelled"] = worker.is_cancelled
+            worker.kwargs["status"] = worker.signals.status.emit
+            worker.signals.result.connect(self._on_coverage_result)
+        worker.setParent(self)
+        worker.signals.status.connect(
+            self.progress_panel.set_status, Qt.QueuedConnection
         )
-        parts.append(
-            '<p class="muted">Exact matches are not calculated '
-            "in self-check mode.</p>"
-        )
+        worker.signals.error.connect(self._on_error, Qt.QueuedConnection)
+        self._start_worker(worker, "Reading sources…")
 
-        if report.partial_overlaps:
-            total_overlaps = len(report.partial_overlaps)
-            parts.append(
-                f"<h3>Partial Overlaps ({total_overlaps})</h3>"
-            )
-            parts.append(
-                "<table><tr>"
-                "<th>Subnet</th><th>Source</th>"
-                "<th>Supernet</th><th>Source</th>"
-                "</tr>"
-            )
-            for sub, parent, src_sub, src_parent in report.partial_overlaps[:_MAX_REPORT_ROWS]:
-                parts.append(
-                    f"<tr>"
-                    f'<td class="partial">{sub}</td><td>{src_sub}</td>'
-                    f'<td class="partial">{parent}</td><td>{src_parent}</td>'
-                    f"</tr>"
-                )
-            if total_overlaps > _MAX_REPORT_ROWS:
-                parts.append(
-                    f'<tr><td colspan="4" class="muted">'
-                    f"... showing first {_MAX_REPORT_ROWS:,} of {total_overlaps:,} overlaps. "
-                    f'Use "Save..." or "Copy" in the panel below for full output.</td></tr>'
-                )
-            parts.append("</table>")
-        else:
-            parts.append(
-                '<p class="muted">No internal overlaps found.</p>'
-            )
-
-        return "".join(parts)
-
-    def _build_two_source_html(self, report: IntersectReport) -> str:
-        css = _build_report_css(self._is_dark_theme())
-        parts = [css]
-        parts.append("<h2>Intersection Report</h2>")
-
-        parts.append(
-            "<table><tr>"
-            "<th>Metric</th>"
-            f"<th>{report.name1}</th>"
-            f"<th>{report.name2}</th>"
-            "<th>Intersection</th>"
-            "</tr>"
-        )
-        parts.append(
-            f"<tr><td>Unique IPs</td>"
-            f'<td class="stat-value">{_fmt_count(report.volume1)}</td>'
-            f'<td class="stat-value">{_fmt_count(report.volume2)}</td>'
-            f'<td class="stat-value">'
-            f"{_fmt_count(report.volume_intersection)}</td></tr>"
-        )
-        parts.append(
-            f"<tr><td>Coverage</td>"
-            f'<td class="stat-value">{report.coverage1:.2f}%</td>'
-            f'<td class="stat-value">{report.coverage2:.2f}%</td>'
-            f"<td></td></tr>"
-        )
-        parts.append("</table>")
-
-        if report.all_a_in_b:
-            parts.append(
-                f'<p class="yes">✔ All IPs from {report.name1} '
-                f"are present in {report.name2}</p>"
-            )
-        elif report.volume1 > 0:
-            parts.append(
-                f'<p class="warn">✘ Only {report.coverage1:.2f}% of '
-                f"{report.name1} is covered by {report.name2}</p>"
-            )
-
-        if report.all_b_in_a:
-            parts.append(
-                f'<p class="yes">✔ All IPs from {report.name2} '
-                f"are present in {report.name1}</p>"
-            )
-
-        if report.exact_matches:
-            total_exact = len(report.exact_matches)
-            parts.append(
-                f"<h3>Exact Matches ({total_exact})</h3>"
-            )
-            parts.append("<table><tr><th>Prefix</th></tr>")
-            for net in report.exact_matches[:_MAX_REPORT_ROWS]:
-                parts.append(f'<tr><td class="exact">{net}</td></tr>')
-            if total_exact > _MAX_REPORT_ROWS:
-                parts.append(
-                    f'<tr><td class="muted">'
-                    f"... showing first {_MAX_REPORT_ROWS:,} of {total_exact:,} prefixes. "
-                    f'Use "Save..." or "Copy" in the panel below for full output.</td></tr>'
-                )
-            parts.append("</table>")
-        else:
-            parts.append('<p class="muted">No exact matches found.</p>')
-
-        if report.partial_overlaps:
-            total_overlaps = len(report.partial_overlaps)
-            parts.append(
-                f"<h3>Partial Overlaps ({total_overlaps})</h3>"
-            )
-            parts.append(
-                "<table><tr>"
-                "<th>Subnet</th><th>Source</th>"
-                "<th>Supernet</th><th>Source</th>"
-                "</tr>"
-            )
-            for sub, parent, src_sub, src_parent in report.partial_overlaps[:_MAX_REPORT_ROWS]:
-                parts.append(
-                    f"<tr>"
-                    f'<td class="partial">{sub}</td><td>{src_sub}</td>'
-                    f'<td class="partial">{parent}</td><td>{src_parent}</td>'
-                    f"</tr>"
-                )
-            if total_overlaps > _MAX_REPORT_ROWS:
-                parts.append(
-                    f'<tr><td colspan="4" class="muted">'
-                    f"... showing first {_MAX_REPORT_ROWS:,} of {total_overlaps:,} overlaps. "
-                    f'Use "Save..." or "Copy" in the panel below for full output.</td></tr>'
-                )
-            parts.append("</table>")
-        else:
-            parts.append('<p class="muted">No partial overlaps found.</p>')
-
-        return "".join(parts)
-
-    def _build_multi_html(self, report: MultiIntersectReport) -> str:
-        css = _build_report_css(self._is_dark_theme())
-        parts = [css]
-        parts.append("<h2>Multi-Intersection Report</h2>")
-        parts.append(
-            f'<p>Sources: <span class="stat-value">'
-            f"{', '.join(report.source_names)}</span></p>"
-        )
-        parts.append("<p>Threshold: present in ≥2 sources</p>")
-        parts.append(
-            f'<p>Matched prefixes: <span class="stat-value">'
-            f"{len(report.filtered_prefixes)}</span></p>"
-        )
-
-        if report.filtered_prefixes:
-            parts.append(
-                f'<p>Total unique IPs: <span class="stat-value">'
-                f"{_fmt_count(report.filtered_unique_ips)}</span></p>"
-            )
-            parts.append("<h3>Presence Matrix</h3>")
-            parts.append("<table><tr><th>Prefix</th>")
-            for name in report.source_names:
-                parts.append(f"<th>{name}</th>")
-            parts.append("</tr>")
-
-            total_filtered = len(report.filtered_prefixes)
-            for net in report.filtered_prefixes[:_MAX_REPORT_ROWS]:
-                str_net = str(net)
-                indices = report.presence_map.get(str_net, [])
-                parts.append(f"<tr><td>{str_net}</td>")
-                for idx in range(report.source_count):
-                    if idx in indices:
-                        parts.append('<td class="yes">✔</td>')
-                    else:
-                        parts.append('<td class="no">-</td>')
-                parts.append("</tr>")
-            if total_filtered > _MAX_REPORT_ROWS:
-                parts.append(
-                    f'<tr><td colspan="{report.source_count + 1}" class="muted">'
-                    f"... showing first {_MAX_REPORT_ROWS:,} of {total_filtered:,} prefixes. "
-                    f'Use "Save..." or "Copy" in the panel below for full output.</td></tr>'
-                )
-            parts.append("</table>")
-        else:
-            parts.append(
-                '<p class="muted">No prefixes appear in ≥2 sources.</p>'
-            )
-
-        parts.append("<h3>Pairwise Exact Matches</h3>")
-
-        if report.pairwise_exact:
-            for pe in report.pairwise_exact:
-                total_pe = len(pe.prefixes)
-                parts.append(
-                    f"<p>{pe.name_a} ∩ {pe.name_b}: "
-                    f'<span class="stat-value">{total_pe}</span></p>'
-                )
-                parts.append("<table><tr><th>Prefix</th></tr>")
-                for net in pe.prefixes[:_MAX_REPORT_ROWS]:
-                    parts.append(f'<tr><td class="exact">{net}</td></tr>')
-                if total_pe > _MAX_REPORT_ROWS:
-                    parts.append(
-                        f'<tr><td class="muted">'
-                        f"... showing first {_MAX_REPORT_ROWS:,} of {total_pe:,} prefixes. "
-                        f'Use "Save..." or "Copy" in the panel below for full output.</td></tr>'
-                    )
-                parts.append("</table>")
-        else:
-            parts.append(
-                '<p class="muted">No exact matches between any pair.</p>'
-            )
-
-        if report.pairwise_partial:
-            total_pp = len(report.pairwise_partial)
-            parts.append(
-                f"<h3>Partial Overlaps ({total_pp})</h3>"
-            )
-            parts.append(
-                "<table><tr>"
-                "<th>Subnet</th><th>Source</th>"
-                "<th>Supernet</th><th>Source</th>"
-                "</tr>"
-            )
-            for pp in report.pairwise_partial[:_MAX_REPORT_ROWS]:
-                parts.append(
-                    f"<tr>"
-                    f'<td class="partial">{pp.subnet}</td>'
-                    f"<td>{pp.source_subnet}</td>"
-                    f'<td class="partial">{pp.supernet}</td>'
-                    f"<td>{pp.source_supernet}</td>"
-                    f"</tr>"
-                )
-            if total_pp > _MAX_REPORT_ROWS:
-                parts.append(
-                    f'<tr><td colspan="4" class="muted">'
-                    f"... showing first {_MAX_REPORT_ROWS:,} of {total_pp:,} overlaps. "
-                    f'Use "Save..." or "Copy" in the panel below for full output.</td></tr>'
-                )
-            parts.append("</table>")
-        else:
-            parts.append(
-                '<p class="muted">No partial overlaps between any pair.</p>'
-            )
-
-        return "".join(parts)
-
-    def _on_two_source_result(self, report: IntersectReport) -> None:
-        """Handle the two source result event."""
+    @Slot(object)
+    def _on_coverage_result(self, report):
+        if self._shutting_down or self._cancel_requested:
+            report.store.close()
+            return
+        self.comparison.set_report(report)
+        self._accept_result()
         self._expand_output()
-
-        if report.self_mode:
-            html = self._build_self_intersect_html(report)
-        else:
-            html = self._build_two_source_html(report)
-
-        self.split_output.set_report_html(html)
-        self.split_output.set_output_text(
-            format_prefixes(report.all_results, "list")
-            if report.all_results
-            else ""
-        )
         self.progress_panel.set_status(
-            f"Done. Exact: {len(report.exact_matches)}, "
-            f"Partial: {len(report.partial_overlaps)}"
+            "Inputs changed — run Intersect again."
+            if self._stale
+            else "Done. Address space compared."
         )
 
-    def _on_multi_result(self, report: MultiIntersectReport) -> None:
-        """Handle the multi result event."""
+    @Slot(object)
+    def _on_self_result(self, report):
+        if self._shutting_down or self._cancel_requested:
+            return
+        self._accept_result()
         self._expand_output()
-        self.split_output.set_report_html(self._build_multi_html(report))
-        self.split_output.set_output_text(
-            format_prefixes(report.output_prefixes, "list")
-            if report.output_prefixes
-            else ""
+        pairs = report.partial_overlaps
+        rows = "".join(
+            f"<tr><td>{sub}</td><td>{parent}</td></tr>"
+            for sub, parent, _, _ in pairs[:500]
         )
-        self.progress_panel.set_status(
-            f"Done. {len(report.filtered_prefixes)} shared prefixes, "
-            f"pairwise analysis complete"
+        self.split_output.set_report_html(
+            f"<h3>Internal overlaps · {escape(report.name1)}</h3>"
+            f"<p>{report.overlap_count:,} overlaps. Showing up to 500.</p>"
+            "<table cellpadding='5'><tr><th>Subnet</th><th>Parent</th></tr>"
+            + rows
+            + "</table>"
         )
+        self.split_output.set_output_text(format_prefixes(report.all_results, "list"))
+        self.progress_panel.set_status(f"Done. {report.overlap_count:,} internal overlaps.")
 
-    def trigger_open(self) -> None:
-        """Programmatically open a file for this tab (used by Ctrl+O)."""
-        for panel in self._source_panels:
-            if panel.get_data_source() is None:
-                panel.browse_button.click()
-                return
-        if self._source_panels:
-            self._source_panels[0].browse_button.click()
+    def _cancel_current_worker(self):
+        # Do not unlock and start another run while the old worker is finishing.
+        if self._current_worker is not None and self._is_running:
+            self._cancel_requested = True
+            self._current_worker.cancel()
+            self.progress_panel.set_status("Cancelling…")
 
-    def trigger_run(self) -> None:
-        """Programmatically run this tab's operation (used by Ctrl+R)."""
+    def _start_worker(self, worker, status_text):
+        if not self._set_running_state(status_text):
+            worker.dispose()
+            return False
+        self._current_worker = worker
+        worker.signals.cancelled.connect(self._on_worker_cancelled, Qt.QueuedConnection)
+        worker.signals.finished.connect(self._on_worker_finished, Qt.QueuedConnection)
+        worker.start()
+        return True
+
+    @Slot()
+    def _on_worker_finished(self):
+        worker = self._current_worker
+        super()._on_worker_finished()
+        self._sources = []
+        if worker is not None:
+            worker.dispose()
+        if self._cancel_requested:
+            self.progress_panel.set_state("Cancelled", "Cancelled")
+            if self.comparison.report is None:
+                self.comparison.set_report_text("Comparison cancelled.")
+
+    def _on_error_cleanup(self):
+        self.split_output.set_output_text("")
+
+    def _graceful_shutdown(self):
+        self._shutting_down = True
+        if self._current_worker is not None:
+            self._current_worker.cancel()
+        # Wait until cancellation is acknowledged before unlinking result files.
+        if self._current_worker is not None:
+            self._current_worker.wait()
+        self.comparison.release_report()
+
+    def trigger_open(self):
+        self._set_sources_visible(True)
+        index = max(0, self.source_list.currentRow())
+        self._source_panels[index].browse_button.click()
+
+    def trigger_run(self):
         if self.run_button.isEnabled():
             self.run_button.click()
 
-    def save_settings(self) -> dict:
-        """Serialise this tab's widget state for persistence."""
+    def trigger_save(self):
+        if self._stale:
+            return
+        if self.result_stack.currentWidget() is self.comparison:
+            self.comparison.save_prefixes()
+        else:
+            self.split_output.get_output_panel().save_button.click()
+
+    def trigger_copy(self):
+        if self._stale:
+            return
+        if self.result_stack.currentWidget() is self.comparison:
+            self.comparison.copy_prefixes()
+        else:
+            self.split_output.get_output_panel().copy_button.click()
+
+    def save_settings(self):
+        self._remember_sidebar_width()
+        sizes = self.splitter.sizes()
+        if not self.sources_toggle.isChecked():
+            sizes = [
+                self._sidebar_width,
+                max(1, self.splitter.width() - self._sidebar_width),
+            ]
         return {
             "strict": self.strict.isChecked(),
+            "layout_version": 2,
+            "workspace_sizes": sizes,
+            "source_sizes": self.source_splitter.sizes(),
+            "sources_visible": self.sources_toggle.isChecked(),
+            "active_source": self.source_list.currentRow(),
+            # Names and paths only; pasted text is never persisted.
+            "sources": [
+                {
+                    "mode": "file" if panel.file_mode_radio.isChecked() else "text",
+                    "path": panel.file_path_edit.text(),
+                    "name": self._source_names.get(panel, ""),
+                }
+                for panel in self._source_panels
+            ],
         }
 
-    def load_settings(self, state: dict) -> None:
-        """Restore widget state previously saved by save_settings."""
-        if not state:
+    @staticmethod
+    def _valid_sizes(value, fallback):
+        if isinstance(value, (list, tuple)) and len(value) == 2:
+            try:
+                sizes = [int(part) for part in value]
+                if all(part > 0 for part in sizes):
+                    return sizes
+            except (TypeError, ValueError, OverflowError):
+                pass
+        return fallback
+
+    def load_settings(self, state):
+        if not isinstance(state, dict) or self._is_running:
             return
-        self.strict.setChecked(state.get("strict", False))
+        self.strict.setChecked(bool(state.get("strict", False)))
+        configs = state.get("sources")
+        if isinstance(configs, list) and configs:
+            configs = configs[:128]
+            while len(self._source_panels) > len(configs):
+                self.source_list.setCurrentRow(len(self._source_panels) - 1)
+                self._remove_source_panel()
+            while len(self._source_panels) < len(configs):
+                self._add_source_panel()
+            for panel, config in zip(self._source_panels, configs):
+                if not isinstance(config, dict):
+                    continue
+                self._set_source_name(panel, config.get("name", ""))
+                panel.clear()
+                if isinstance(config.get("path"), str) and config["path"]:
+                    panel.set_file(Path(config["path"]))
+                if config.get("mode") == "text":
+                    panel.text_mode_radio.setChecked(True)
+                else:
+                    panel.file_mode_radio.setChecked(True)
+        try:
+            selected = int(state.get("active_source", 0))
+        except (TypeError, ValueError, OverflowError):
+            selected = 0
+        self.source_list.setCurrentRow(
+            max(0, min(selected, len(self._source_panels) - 1))
+        )
+        if state.get("layout_version") == 2:
+            self._workspace_sizes = self._valid_sizes(
+                state.get("workspace_sizes"), [340, 960]
+            )
+            self._source_sizes = self._valid_sizes(
+                state.get("source_sizes"), [180, 440]
+            )
+            self._source_layout_custom = True
+            self._sidebar_width = self._workspace_sizes[0]
+            visible = state.get("sources_visible", True)
+            self.sources_toggle.blockSignals(True)
+            self.sources_toggle.setChecked(visible is not False)
+            self.sources_toggle.blockSignals(False)
+            self._user_toggled_sources = visible is False
+        if not self._has_result:
+            self.result_stack.setCurrentWidget(
+                self.split_output if len(self._source_panels) == 1 else self.comparison
+            )
+        QTimer.singleShot(0, self._apply_initial_sizes)

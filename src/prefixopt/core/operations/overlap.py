@@ -15,7 +15,7 @@ from), while :func:`build_intersection_fragments` yields the concrete prefixes
 that represent the shared address space.
 """
 
-from typing import Dict, List, Set, Tuple
+from typing import List, Set, Tuple
 
 from ..ip_utils import IPNet
 
@@ -81,6 +81,7 @@ def find_two_list_overlaps(
 
 def find_self_overlaps(
     sorted_list: List[IPNet],
+    max_pairs: int = 100_000,
 ) -> List[Tuple[IPNet, IPNet]]:
     """Find pairs of overlapping networks inside one sorted list.
 
@@ -105,6 +106,8 @@ def find_self_overlaps(
             if int(net_j.network_address) > end_i:
                 break
 
+            if len(overlaps) >= max_pairs:
+                raise ValueError("Too many internal overlap pairs; use the bounded GUI summary.")
             overlaps.append((net_i, net_j))
 
     return overlaps

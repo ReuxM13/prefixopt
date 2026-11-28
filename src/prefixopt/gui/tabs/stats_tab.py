@@ -14,17 +14,15 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
-from .base_operation_tab import BaseOperationTab
+from ..comparison_worker import ComparisonThread as Worker
 from ..models import StatsResult
 from ..services import run_stats
 from ..widgets.input_panel import InputPanel
-from ..workers import Worker
+from .workspace_operation_tab import WorkspaceOperationTab
 
 _STATS_CSS = """
 <style>
     body {{
-        font-family: Consolas, "Courier New", monospace;
-        font-size: 10pt;
         color: {text};
         background-color: {bg};
         margin: 6px;
@@ -32,14 +30,12 @@ _STATS_CSS = """
     h2 {{
         color: {heading};
         margin: 8px 0 6px 0;
-        font-size: 11pt;
         border-bottom: 1px solid {border};
         padding-bottom: 4px;
     }}
     h3 {{
         color: {subheading};
         margin: 8px 0 4px 0;
-        font-size: 10pt;
     }}
     table {{
         border-collapse: collapse;
@@ -62,14 +58,14 @@ _STATS_CSS = """
     td.value {{ color: {value}; font-weight: bold; text-align: right; }}
     tr:nth-child(even) {{ background-color: {row_even}; }}
     tr:nth-child(odd) {{ background-color: {row_odd}; }}
-    .dup {{ color: {dup}; font-family: Consolas, monospace; }}
+    .dup {{ color: {dup}; }}
     .muted {{ color: {muted}; }}
     p {{ margin: 2px 0; }}
 </style>
 """
 
 
-class StatsTab(BaseOperationTab):
+class StatsTab(WorkspaceOperationTab):
 
     """Show summary statistics and duplicates for a prefix list."""
 
@@ -77,6 +73,7 @@ class StatsTab(BaseOperationTab):
         """Set up the widget, build its UI and wire up signals."""
         super().__init__()
         self._init_ui()
+        self._finish_workspace()
 
     def _init_ui(self) -> None:
         """Construct and lay out all child widgets for this tab."""
@@ -121,42 +118,13 @@ class StatsTab(BaseOperationTab):
         return luminance < 0.5
 
     def _build_html(self, result: StatsResult) -> str:
-        dark = self._is_dark_theme()
-
-        if dark:
-            c = {
-                "text": "#d4d4d4",
-                "bg": "#1e1e1e",
-                "heading": "#569cd6",
-                "subheading": "#4ec9b0",
-                "border": "#444",
-                "cell_border": "#3a3a3a",
-                "th_bg": "#2d2d30",
-                "th_text": "#9cdcfe",
-                "metric": "#d4d4d4",
-                "value": "#b5cea8",
-                "row_even": "#252526",
-                "row_odd": "#1e1e1e",
-                "dup": "#ce9178",
-                "muted": "#808080",
-            }
-        else:
-            c = {
-                "text": "#1e1e1e",
-                "bg": "#ffffff",
-                "heading": "#0078d4",
-                "subheading": "#107c10",
-                "border": "#d0d0d0",
-                "cell_border": "#e0e0e0",
-                "th_bg": "#f0f0f0",
-                "th_text": "#0078d4",
-                "metric": "#1e1e1e",
-                "value": "#107c10",
-                "row_even": "#f9f9f9",
-                "row_odd": "#ffffff",
-                "dup": "#a31515",
-                "muted": "#6e6e6e",
-            }
+        from ..theme import MATRIX
+        c = {"text": MATRIX['text'], "bg": MATRIX['bg'], "heading": MATRIX['mask'],
+             "subheading": MATRIX['text'], "border": MATRIX['border'],
+             "cell_border": MATRIX['border'], "th_bg": MATRIX['bg_group'],
+             "th_text": MATRIX['text'], "metric": MATRIX['text'], "value": MATRIX['text'],
+             "row_even": MATRIX['bg_alt'], "row_odd": MATRIX['bg'],
+             "dup": MATRIX['warning'], "muted": MATRIX['text_muted']}
 
         css = _STATS_CSS.format(**c)
         show = self.show_details.isChecked()
@@ -234,7 +202,7 @@ class StatsTab(BaseOperationTab):
             return
 
         worker = Worker(run_stats, source)
-        worker.signals.result.connect(self._on_stats_result)
+        self._connect_result(worker, self._on_stats_result)
         worker.signals.error.connect(self._on_error)
         self._start_worker(worker, "Calculating stats...")
 
@@ -248,6 +216,7 @@ class StatsTab(BaseOperationTab):
 
     def trigger_open(self) -> None:
         """Programmatically open a file for this tab (used by Ctrl+O)."""
+        self._set_inputs_visible(True, manual=True)
         self.input_panel.browse_button.click()
 
     def trigger_run(self) -> None:
@@ -257,12 +226,15 @@ class StatsTab(BaseOperationTab):
 
     def save_settings(self) -> dict:
         """Serialise this tab's widget state for persistence."""
-        return {
+        return self._save_workspace_settings({
             "show_details": self.show_details.isChecked(),
-        }
+        })
 
     def load_settings(self, state: dict) -> None:
         """Restore widget state previously saved by save_settings."""
+        if not isinstance(state, dict) or self._is_running:
+            return
+        self._load_workspace_settings(state)
         if not state:
             return
         self.show_details.setChecked(state.get("show_details", False))

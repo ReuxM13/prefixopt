@@ -9,9 +9,10 @@ type-friendly and easy to test.
 """
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from ..core.ip_utils import IPNet
+from .merge_audit import MergeAudit
 
 
 @dataclass
@@ -48,6 +49,7 @@ class MergeResult:
     total_count: int = 0
     formatted_text: str = ""
 
+    audit: Optional[MergeAudit] = None
 
 @dataclass
 class IntersectReport:
@@ -67,6 +69,7 @@ class IntersectReport:
     all_b_in_a: bool = False
     # True when only one source was supplied (self-intersection mode).
     self_mode: bool = False
+    overlap_count: int = 0
     name1: str = ""
     name2: str = ""
     # Prefixes to list in the "common prefixes" output panel.

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="static\banner.png" alt="prefixOptimizer Banner" width="100%">
+  <img src="static/banner.webp" alt="prefixOptimizer Banner" width="100%">
 </p>
 
 # prefixopt
@@ -47,7 +47,7 @@ Whether You are cleaning up firewall rules, preparing scan scopes, auditing infr
 ## Who is it for?
 
 - **Operations Engineers (Ops)** — `optimize`, `add`, `merge`, `stats`
-- **Security Analysts (Blue Team)** — `diff` for infrastructure audits, `intersect` for rule conflict analysis, `filter` for threat feed sanitization
+- **Security Analysts (Blue Team)** — `intersect` for rule conflict analysis, `filter` for threat feed sanitization
 - **Pentesters and Researchers (Red Team)** — `exclude` for scope management, `split` for scanner target slicing, `check` for quick coverage validation
 
 ---
@@ -108,12 +108,22 @@ pip install prefixopt[gui]
 prefixopt gui
 ```
 
-The GUI provides all the same operations through a tabbed interface, with:
+The GUI provides list-processing and coverage operations through a tabbed interface, with:
 - Real-time progress and cancel support for long-running tasks
-- HTML-formatted reports for diff, intersect, stats, and check
+- Rich reports for stats and check; a paged presence table for Intersect
 - Keyboard shortcuts: `Ctrl+R` to run, `Ctrl+O` to open a file, `Ctrl+S` to save output, `Ctrl+Tab` / `Ctrl+Shift+Tab` to switch tabs
-- Automatic dark / light theme detection
+- Matrix black/green theme with visible keyboard focus, readable selections and distinct error/warning colors
 - Paged output for large result sets
+
+---
+
+For a standalone Windows executable, build **on Windows**:
+
+```powershell
+python -m pip install ".[gui]" pyinstaller
+python -m PyInstaller --clean --noconfirm packaging/prefixopt-gui.spec
+.\dist\prefixopt-gui.exe
+```
 
 ---
 

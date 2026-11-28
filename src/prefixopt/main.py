@@ -18,17 +18,17 @@ import sys
 
 import typer
 
+from .cli import diff as diff_cmd
+from .cli import exclude as exc_cmd
+from .cli import filter as flt_cmd
+from .cli import gui as gui_cmd
+from .cli import merge as mrg_cmd
+
 # Import each command module under a short alias so the registration lines
 # below stay readable.
 from .cli import optimize as opt_cmd
-from .cli import filter as flt_cmd
-from .cli import merge as mrg_cmd
-from .cli import subnet as sub_cmd
 from .cli import stats as stat_cmd
-from .cli import exclude as exc_cmd
-from .cli import diff as diff_cmd
-from .cli import gui as gui_cmd
-
+from .cli import subnet as sub_cmd
 
 # ``add_completion=False`` disables Typer's one-time shell-completion installer
 # prompt so running the tool never unexpectedly modifies the user's shell rc.

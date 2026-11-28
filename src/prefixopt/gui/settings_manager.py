@@ -14,6 +14,7 @@ native backend (Registry on Windows, plist on macOS, INI files on Linux).
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from PySide6.QtCore import QSettings
@@ -54,7 +55,7 @@ class SettingsManager:
                 self.settings.setValue(f"tabs/{name}", state)
             except Exception:
                 # Settings errors must never crash the application.
-                pass
+                logging.getLogger(__name__).warning("Could not persist/restore tab %s", name, exc_info=True)
 
     def load_tab_settings(self, name: str) -> None:
         """Restore a tab's previously saved state, if any."""
@@ -65,7 +66,7 @@ class SettingsManager:
                 if state is not None:
                     widget.load_settings(state)
             except Exception:
-                pass
+                logging.getLogger(__name__).warning("Could not persist/restore tab %s", name, exc_info=True)
 
     def save_all(self) -> None:
         """Persist the state of every registered tab."""

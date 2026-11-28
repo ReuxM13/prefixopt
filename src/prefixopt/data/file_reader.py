@@ -15,11 +15,12 @@ out-of-memory crash). All readers are generators so callers can process data
 lazily.
 """
 
+import contextlib
 import csv
 import ipaddress
 import re
-import contextlib
 import sys
+from ipaddress import IPv4Network, IPv6Network
 from pathlib import Path
 from typing import (
     BinaryIO,
@@ -31,16 +32,14 @@ from typing import (
     Union,
 )
 
-from ipaddress import IPv4Network, IPv6Network
 from rich.progress import (
-    TaskID,
     BarColumn,
     Progress,
+    TaskID,
     TaskProgressColumn,
     TextColumn,
     TimeRemainingColumn,
 )
-
 
 # Hard safety limits. They are deliberately generous but bounded so malformed
 # or hostile inputs cannot exhaust all memory.
@@ -85,14 +84,14 @@ def parse_ipv4(text: str) -> List[str]:
     :mod:`ipaddress`. This means the function happily extracts candidates from
     log lines, configs and other noisy text.
     """
-    ipv4_pattern = r"(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?"
+    ipv4_pattern = r"(?<![\w.:/])(?:\d{1,3}\.){3}\d{1,3}(?:/[^\s,;#\]\)\}\x22\x27]+)?(?![\w.:/])"
     matches = re.findall(ipv4_pattern, text)
     return [match.strip() for match in matches]
 
 
 def parse_ipv6(text: str) -> List[str]:
     """Return all IPv6-looking tokens (with optional /mask) found in ``text``."""
-    ipv6_pattern = r"(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?:/\d{1,3})?"
+    ipv6_pattern = r"(?<![\w.:/])(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?:/[^\s,;#\]\)\}\x22\x27]+)?(?![\w.:/])"
     matches = re.findall(ipv6_pattern, text)
     return [match.strip() for match in matches]
 
@@ -108,7 +107,7 @@ def parse_ipv4_ranges(text: str) -> List[IPv4Network]:
     set of CIDRs covering the interval. Reversed ranges are auto-corrected.
     """
     range_pattern = (
-        r"((?:\d{1,3}\.){3}\d{1,3})\s*-\s*((?:\d{1,3}\.){3}\d{1,3})"
+        r"(?<![\w.:/])((?:\d{1,3}\.){3}\d{1,3})\s*-\s*((?:\d{1,3}\.){3}\d{1,3})(?![\w.:/])"
     )
     matches = re.findall(range_pattern, text)
 
@@ -213,6 +212,8 @@ def extract_prefixes_from_text(
     Ranges (``a - b``) are extracted first, then individual IPv4/IPv6 tokens.
     Duplicates or invalid matches are naturally filtered by the normaliser.
     """
+    # Comments are metadata, never an additional source of routes.
+    text = text.partition("#")[0]
     prefixes: List[Union[IPv4Network, IPv6Network]] = []
     seen: set = set()
 
@@ -229,8 +230,9 @@ def extract_prefixes_from_text(
     for net in parse_ipv4_ranges(text):
         _add(net)
 
-    # Then collect individual v4/v6 candidates.
-    all_candidates = parse_ipv4(text) + parse_ipv6(text)
+    # Consume ranges before token extraction so endpoints are not emitted twice.
+    remainder = re.sub(r"(?<![\w.:/])(?:\d{1,3}\.){3}\d{1,3}\s*-\s*(?:\d{1,3}\.){3}\d{1,3}(?![\w.:/])", " ", text)
+    all_candidates = parse_ipv4(remainder) + parse_ipv6(remainder)
     for candidate in all_candidates:
         if not candidate:
             continue
@@ -369,7 +371,7 @@ def _read_csv_generator(
             if not prefix_text:
                 continue
 
-            extracted = extract_prefixes_from_text(prefix_text)
+            extracted = extract_prefixes_from_text(prefix_text, strict=strict)
             if extracted:
                 yield from extracted
             else:
@@ -389,7 +391,7 @@ def _read_json_generator(
     """Stream elements of a JSON array (default key ``prefixes``) using ijson.
 
     Streaming avoids loading an entire large JSON document into memory. A
-    trailing/garbage JSON structure is tolerated (ijson.JSONError ends reading).
+    Malformed/truncated JSON raises ValueError; callers must discard partial runs.
     """
     with open(path, "rb") as f:
         import ijson  # lazy: heavy native dep, only needed for JSON
@@ -420,9 +422,8 @@ def _read_json_generator(
                             f"Warning: Invalid prefix '{prefix_text}' in JSON",
                             file=sys.stderr,
                         )
-        except ijson.JSONError:
-            # Truncated/invalid JSON - stop reading gracefully.
-            pass
+        except ijson.JSONError as exc:
+            raise ValueError(f"Invalid or truncated JSON in {path.name}; no complete result available.") from exc
 
 
 # ---------------------------------------------------------------------------

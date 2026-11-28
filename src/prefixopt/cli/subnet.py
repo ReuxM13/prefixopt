@@ -11,14 +11,13 @@ comment and/or a freshly appended comment.
 
 import ipaddress
 import sys
+from ipaddress import IPv4Network, IPv6Network
 from pathlib import Path
 from typing import List, Optional, Tuple, Union
 
 import typer
-from ipaddress import IPv4Network, IPv6Network
 
 from ..comments import apply_append_comment
-from ..core.ip_utils import IPNet
 from ..core.operations.subnetter import split_network
 from ..data.file_reader import (
     read_networks,

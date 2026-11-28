@@ -7,25 +7,25 @@ source list, with optional comment annotation of the surviving prefixes.
 from typing import Any
 
 from PySide6.QtWidgets import (
-    QLineEdit,
     QCheckBox,
     QComboBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
 )
 
-from .base_operation_tab import BaseOperationTab
+from ..comparison_worker import ComparisonThread as Worker
 from ..models import FilterResult
 from ..services import run_filter
-from ..widgets.input_panel import InputPanel
-from ..widgets.options_group import OptionsGroup
 from ..widgets.comment_options import CommentAnnotationMixin
-from ..workers import Worker
+from ..widgets.input_panel import InputPanel
+from ..widgets.workspace_options import WorkspaceOptions as OptionsGroup
+from .workspace_operation_tab import WorkspaceOperationTab
 
 
-class FilterTab(BaseOperationTab, CommentAnnotationMixin):
+class FilterTab(WorkspaceOperationTab, CommentAnnotationMixin):
 
     """Remove special-use networks (bogons, private, loopback, ...)."""
 
@@ -33,6 +33,7 @@ class FilterTab(BaseOperationTab, CommentAnnotationMixin):
         """Set up the widget, build its UI and wire up signals."""
         super().__init__()
         self._init_ui()
+        self._finish_workspace()
 
     def _init_ui(self) -> None:
         """Construct and lay out all child widgets for this tab."""
@@ -165,7 +166,7 @@ class FilterTab(BaseOperationTab, CommentAnnotationMixin):
         keep_existing = self.keep_existing_comments.isChecked()
         if (keep_comments or append_comment) and fmt == "csv":
             self.output_panel.set_text("Error: Cannot use comments with CSV format.")
-            self.progress_panel.set_status("Error")
+            self.progress_panel.set_state("Error", "Error")
             return
 
         worker = Worker(
@@ -183,14 +184,14 @@ class FilterTab(BaseOperationTab, CommentAnnotationMixin):
             keep_existing,
             self.strict.isChecked(),
         )
-        worker.signals.result.connect(self._on_filter_result)
+        self._connect_result(worker, self._on_filter_result)
         worker.signals.error.connect(self._on_error)
         self._start_worker(worker, "Running filter...")
 
     def _on_filter_result(self, result: FilterResult) -> None:
         """Handle the filter result event."""
         self._expand_output()
-        self.output_panel.set_text(result.formatted_text)
+        self.output_panel.set_text(result.formatted_text, preserve_markup=True)
         remaining = result.original_count - result.removed_count
         self.progress_panel.set_status(
             f"Done. Removed: {result.removed_count}, "
@@ -201,6 +202,7 @@ class FilterTab(BaseOperationTab, CommentAnnotationMixin):
 
     def trigger_open(self) -> None:
         """Programmatically open a file for this tab (used by Ctrl+O)."""
+        self._set_inputs_visible(True, manual=True)
         self.input_panel.browse_button.click()
 
     def trigger_run(self) -> None:
@@ -210,7 +212,7 @@ class FilterTab(BaseOperationTab, CommentAnnotationMixin):
 
     def save_settings(self) -> dict:
         """Serialise this tab's widget state for persistence."""
-        return {
+        return self._save_workspace_settings({
             "no_private": self.no_private.isChecked(),
             "no_loopback": self.no_loopback.isChecked(),
             "no_link_local": self.no_link_local.isChecked(),
@@ -222,10 +224,13 @@ class FilterTab(BaseOperationTab, CommentAnnotationMixin):
             "keep_existing_comments": self.keep_existing_comments.isChecked(),
             "output_format": self.output_format.currentText(),
             "strict": self.strict.isChecked(),
-        }
+        })
 
     def load_settings(self, state: dict) -> None:
         """Restore widget state previously saved by save_settings."""
+        if not isinstance(state, dict) or self._is_running:
+            return
+        self._load_workspace_settings(state)
         if not state:
             return
         self.no_private.setChecked(state.get("no_private", False))

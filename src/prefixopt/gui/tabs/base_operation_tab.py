@@ -24,7 +24,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import LOG_DIR
 from ..widgets.output_panel import OutputPanel
 from ..widgets.progress_panel import ProgressPanel
 from ..workers import Worker
@@ -165,12 +164,12 @@ class BaseOperationTab(QWidget):
         worker = self._current_worker
         worker.cancel()
         # Unlock the UI immediately; results from this worker are ignored.
-        self.progress_panel.set_status("Cancelled")
+        self.progress_panel.set_state("Cancelled", "Cancelled")
         self._restore_idle_state()
 
     def _on_worker_cancelled(self) -> None:
         """Update the status when the worker is cancelled."""
-        self.progress_panel.set_status("Cancelled")
+        self.progress_panel.set_state("Cancelled", "Cancelled")
 
     def _on_worker_finished(self) -> None:
         # Restore idle state only if we're still marked as running (a manual
@@ -211,10 +210,11 @@ class BaseOperationTab(QWidget):
             logger.error(
                 "Unhandled error in background task:\n%s", error_msg
             )
+            from .. import LOG_DIR
             log_path = LOG_DIR / "prefixopt_gui.log"
             msg = (
                 "An internal error occurred.\n"
-                f"Details have been written to:\n{log_path}"
+                f"See the application log (if writable) or stderr:\n{log_path}"
             )
             if hasattr(widget, "set_report_text"):
                 widget.set_report_text(msg)
@@ -222,7 +222,7 @@ class BaseOperationTab(QWidget):
                 widget.set_text(msg)
 
         self._on_error_cleanup()
-        self.progress_panel.set_status("Error")
+        self.progress_panel.set_state("Error", "Error")
 
     @staticmethod
     def _extract_user_message(traceback_text: str) -> str:

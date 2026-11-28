@@ -8,9 +8,8 @@ overlapping ranges.
 """
 
 from collections import Counter
-from typing import Dict, Iterable, List, Tuple, Union
-
 from ipaddress import IPv4Network, IPv6Network
+from typing import Dict, Iterable, List, Tuple, Union
 
 from .operations.aggregator import aggregate
 from .operations.nested import remove_nested

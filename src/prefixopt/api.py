@@ -25,7 +25,6 @@ from .core.operations.subnetter import split_network
 from .core.operations.subtractor import subtract_networks
 from .core.pipeline import process_prefixes
 from .data.file_reader import (
-    extract_prefixes_from_text,
     read_networks,
     read_prefixes_with_comments,
 )
@@ -64,7 +63,10 @@ def load(source: InputSource) -> Iterator[IPNet]:
         except OSError:
             pass
 
-        yield from extract_prefixes_from_text(source)
+        import io
+
+        from .data.file_reader import read_stream
+        yield from read_stream(io.StringIO(source))
         return
 
     if isinstance(source, Iterable) and not isinstance(source, bytes):
@@ -74,7 +76,7 @@ def load(source: InputSource) -> Iterator[IPNet]:
             ):
                 yield item
             else:
-                yield from extract_prefixes_from_text(str(item))
+                yield from load(str(item))
         return
 
     raise ValueError(f"Unsupported input type: {type(source)}")
@@ -106,7 +108,17 @@ def _optimize_with_comments(source: InputSource) -> List[Tuple[IPNet, str]]:
         path_ref = Path(str(source))
         data_iter = read_prefixes_with_comments(path_ref)
     else:
-        data_iter = ((net, "") for net in load(source))
+        import io
+
+        from .data.file_reader import read_stream_with_comments
+        def entries():
+            values = [source] if isinstance(source, str) else source
+            for value in values:
+                if isinstance(value, (ipaddress.IPv4Network, ipaddress.IPv6Network)):
+                    yield value, ""
+                else:
+                    yield from read_stream_with_comments(io.StringIO(str(value)))
+        data_iter = entries()
 
     unique_map: Dict[str, str] = {}
     for ip, comment in data_iter:
@@ -156,7 +168,12 @@ def optimize(
         A list of networks or a list of (network, comment) pairs.
     """
     if keep_comments:
-        return _optimize_with_comments(source)
+        rows = _optimize_with_comments(source)
+        allowed = set(process_prefixes(
+            (net for net, _ in rows), sort=True, remove_nested=False, aggregate=False,
+            ipv4_only=ipv4_only, ipv6_only=ipv6_only, bogons=bogons,
+        ))
+        return [(net, comment) for net, comment in rows if net in allowed]
 
     iterator = load(source)
     result_iter = process_prefixes(

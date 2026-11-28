@@ -10,198 +10,95 @@ CLI command.
 
 import logging
 import sys
-from pathlib import Path
 
-from PySide6.QtGui import QColor, QIcon, QPalette
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication
 
+from .icons import configure_app_icon, set_windows_app_id
 from .main_window import MainWindow
+from .theme import MATRIX, apply_matrix_theme
+from .typography import BODY_PT, font_style
 
 logger = logging.getLogger("prefixopt.gui.app")
-
-
-def _set_windows_app_id() -> None:
-    if sys.platform != "win32":
-        return
-
-    try:
-        import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-            "prefixopt.gui"
-        )
-    except Exception:
-        logger.exception("Failed to set Windows AppUserModelID")
-
-
-def _get_icon_path() -> Path | None:
-    base_dir = Path(__file__).parent
-
-    if sys.platform == "win32":
-        ico_path = base_dir / "icon.ico"
-        if ico_path.exists():
-            return ico_path
-
-    png_path = base_dir / "icon.png"
-    if png_path.exists():
-        return png_path
-
-    return None
-
-
-def _is_dark_theme_windows() -> bool:
-    try:
-        import winreg
-        key = winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
-        )
-        value, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
-        winreg.CloseKey(key)
-        return value == 0
-    except Exception:
-        return False
-
-
-def _is_dark_theme(app: QApplication) -> bool:
-    if sys.platform == "win32":
-        return _is_dark_theme_windows()
-
-    bg = app.palette().color(QPalette.ColorRole.Window)
-    luminance = 0.299 * bg.redF() + 0.587 * bg.greenF() + 0.114 * bg.blueF()
-    return luminance < 0.5
 
 
 def _apply_dark_palette(app: QApplication) -> None:
     app.setStyle("Fusion")
 
     palette = QPalette()
-    palette.setColor(QPalette.ColorRole.Window, QColor(30, 30, 30))
-    palette.setColor(QPalette.ColorRole.WindowText, QColor(212, 212, 212))
-    palette.setColor(QPalette.ColorRole.Base, QColor(45, 45, 48))
-    palette.setColor(QPalette.ColorRole.AlternateBase, QColor(37, 37, 38))
-    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor(45, 45, 48))
-    palette.setColor(QPalette.ColorRole.ToolTipText, QColor(212, 212, 212))
-    palette.setColor(QPalette.ColorRole.Text, QColor(212, 212, 212))
-    palette.setColor(QPalette.ColorRole.Button, QColor(60, 60, 60))
-    palette.setColor(QPalette.ColorRole.ButtonText, QColor(212, 212, 212))
-    palette.setColor(QPalette.ColorRole.BrightText, QColor(255, 255, 255))
-    palette.setColor(QPalette.ColorRole.Link, QColor(0, 120, 212))
-    palette.setColor(QPalette.ColorRole.Highlight, QColor(0, 120, 212))
-    palette.setColor(QPalette.ColorRole.HighlightedText, QColor(255, 255, 255))
-    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, QColor(128, 128, 128))
-    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, QColor(128, 128, 128))
-    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, QColor(128, 128, 128))
+    roles = {
+        "Window": "bg", "WindowText": "text", "Base": "bg_input",
+        "AlternateBase": "bg_alt", "ToolTipBase": "bg_group", "ToolTipText": "text",
+        "Text": "text", "Button": "bg_button", "ButtonText": "text_button",
+        "BrightText": "error", "Link": "border_focus", "LinkVisited": "text_group_title",
+        "Highlight": "selection", "HighlightedText": "selection_text",
+        "PlaceholderText": "text_muted", "Light": "border", "Mid": "border",
+        "Dark": "bg", "Shadow": "bg",
+    }
+    for role, token in roles.items():
+        palette.setColor(getattr(QPalette.ColorRole, role), QColor(MATRIX[token]))
+    for role in ("WindowText", "Text", "ButtonText", "PlaceholderText"):
+        palette.setColor(QPalette.Disabled, getattr(QPalette.ColorRole, role), QColor(MATRIX["text_muted"]))
     app.setPalette(palette)
 
 
-def _apply_light_palette(app: QApplication) -> None:
-    app.setStyle("Fusion")
-
-    palette = QPalette()
-    palette.setColor(QPalette.ColorRole.Window, QColor(255, 255, 255))
-    palette.setColor(QPalette.ColorRole.WindowText, QColor(30, 30, 30))
-    palette.setColor(QPalette.ColorRole.Base, QColor(255, 255, 255))
-    palette.setColor(QPalette.ColorRole.AlternateBase, QColor(245, 245, 245))
-    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor(255, 255, 255))
-    palette.setColor(QPalette.ColorRole.ToolTipText, QColor(30, 30, 30))
-    palette.setColor(QPalette.ColorRole.Text, QColor(30, 30, 30))
-    palette.setColor(QPalette.ColorRole.Button, QColor(232, 232, 232))
-    palette.setColor(QPalette.ColorRole.ButtonText, QColor(30, 30, 30))
-    palette.setColor(QPalette.ColorRole.BrightText, QColor(0, 0, 0))
-    palette.setColor(QPalette.ColorRole.Link, QColor(0, 120, 212))
-    palette.setColor(QPalette.ColorRole.Highlight, QColor(0, 120, 212))
-    palette.setColor(QPalette.ColorRole.HighlightedText, QColor(255, 255, 255))
-    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, QColor(160, 160, 160))
-    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, QColor(160, 160, 160))
-    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, QColor(160, 160, 160))
-    app.setPalette(palette)
-
-
-def _build_stylesheet(dark: bool) -> str:
-    if dark:
-        c = {
-            "bg": "#1e1e1e",
-            "bg_alt": "#252526",
-            "bg_input": "#2d2d30",
-            "bg_group": "#2d2d30",
-            "bg_button": "#3c3c3c",
-            "bg_button_hover": "#4a4a4d",
-            "bg_button_pressed": "#555558",
-            "bg_button_primary": "#0e639c",
-            "bg_button_primary_hover": "#1177bb",
-            "bg_button_primary_pressed": "#0d5689",
-            "bg_button_danger": "#6b2020",
-            "bg_button_danger_hover": "#8b2a2a",
-            "border": "#3f3f46",
-            "border_focus": "#0078d4",
-            "border_input_inset": "#2a2a2a",
-            "text": "#d4d4d4",
-            "text_muted": "#808080",
-            "text_desc": "#9e9e9e",
-            "text_button": "#ffffff",
-            "text_group_title": "#9cdcfe",
-            "scrollbar_bg": "#1e1e1e",
-            "scrollbar_handle": "#424242",
-            "scrollbar_handle_hover": "#555555",
-            "splitter": "#3f3f46",
-            "splitter_hover": "#0078d4",
-            "splitter_pressed": "#005a9e",
-            "progress_chunk": "#0078d4",
-            "progress_bg": "#2d2d30",
-            "tab_selected_bg": "#1e1e1e",
-            "tab_bg": "#2d2d30",
-            "tab_hover_bg": "#383838",
-            "tab_border": "#3f3f46",
-            "statusbar_bg": "#1e1e1e",
-            "statusbar_border": "#3f3f46",
-        }
-    else:
-        c = {
-            "bg": "#ffffff",
-            "bg_alt": "#f5f5f5",
-            "bg_input": "#ffffff",
-            "bg_group": "#fafafa",
-            "bg_button": "#e8e8e8",
-            "bg_button_hover": "#d6d6d6",
-            "bg_button_pressed": "#c4c4c4",
-            "bg_button_primary": "#0078d4",
-            "bg_button_primary_hover": "#1a88dd",
-            "bg_button_primary_pressed": "#005a9e",
-            "bg_button_danger": "#d32f2f",
-            "bg_button_danger_hover": "#e53935",
-            "border": "#d0d0d0",
-            "border_focus": "#0078d4",
-            "border_input_inset": "#c0c0c0",
-            "text": "#1e1e1e",
-            "text_muted": "#6e6e6e",
-            "text_desc": "#888888",
-            "text_button": "#1e1e1e",
-            "text_group_title": "#0078d4",
-            "scrollbar_bg": "#f0f0f0",
-            "scrollbar_handle": "#c1c1c1",
-            "scrollbar_handle_hover": "#a0a0a0",
-            "splitter": "#d0d0d0",
-            "splitter_hover": "#0078d4",
-            "splitter_pressed": "#005a9e",
-            "progress_chunk": "#0078d4",
-            "progress_bg": "#e8e8e8",
-            "tab_selected_bg": "#ffffff",
-            "tab_bg": "#f0f0f0",
-            "tab_hover_bg": "#e5e5e5",
-            "tab_border": "#d0d0d0",
-            "statusbar_bg": "#f5f5f5",
-            "statusbar_border": "#d0d0d0",
-        }
+def _build_stylesheet(dark: bool = True) -> str:
+    # The old argument is accepted for callers; Matrix is the sole supported theme.
+    c = MATRIX
 
     return f"""
         * {{
-            font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
-            font-size: 10pt;
+            {font_style()}
         }}
 
         QMainWindow {{
             background-color: {c["bg"]};
         }}
+
+        QWidget:disabled {{ color: {c["text_muted"]}; }}
+        QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled {{ color: {c["text_muted"]}; }}
+        QToolButton {{
+            color: {c["text"]}; background: {c["bg_button"]};
+            border: 1px solid {c["border"]}; border-radius: 4px; padding: 4px 8px;
+        }}
+        QToolButton:hover {{ background: {c["bg_button_hover"]}; }}
+        QToolButton:checked {{ background: {c["tab_selected_bg"]}; border-color: {c["border_focus"]}; }}
+        QPushButton:focus, QToolButton:focus, QComboBox:focus, QCheckBox:focus, QRadioButton:focus {{
+            outline: 2px solid {c["border_focus"]};
+        }}
+        QAbstractItemView {{
+            background-color: {c["bg_input"]}; alternate-background-color: {c["bg_alt"]};
+            color: {c["text"]}; selection-background-color: {c.get("selection", c["border_focus"])};
+            selection-color: #ffffff;
+        }}
+        QTableView::item:hover:!selected {{ background-color: #15271c; }}
+        QTableView:focus {{ border: 2px solid {c["border_focus"]}; }}
+        QToolTip {{
+            background: {c["bg_group"]}; color: {c["text"]}; border: 1px solid {c["border"]}; padding: 6px;
+        }}
+
+        QCheckBox::indicator, QRadioButton::indicator {{
+            background: {c["bg_input"]}; border: 1px solid {c["text_muted"]}; border-radius: 3px;
+        }}
+        QRadioButton::indicator {{ border-radius: 8px; }}
+        QCheckBox::indicator:checked {{
+            background: {c["bg_button_primary"]}; border-color: {c["border_focus"]};
+            image: url(:/prefixopt/ui/check.svg);
+        }}
+        QRadioButton::indicator:checked {{
+            background: {c["bg_button_primary"]}; border-color: {c["border_focus"]};
+            image: url(:/prefixopt/ui/dot.svg);
+        }}
+        QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{
+            background: {c["bg_alt"]}; border-color: {c["border"]};
+        }}
+        QComboBox::down-arrow {{ image: url(:/prefixopt/ui/chevron-down.svg); width: 12px; height: 12px; }}
+        QSpinBox {{ padding-right: 24px; }}
+        QSpinBox::up-button {{ subcontrol-origin: border; subcontrol-position: top right; width: 20px; border-left: 1px solid {c["border"]}; }}
+        QSpinBox::down-button {{ subcontrol-origin: border; subcontrol-position: bottom right; width: 20px; border-left: 1px solid {c["border"]}; }}
+        QSpinBox::up-arrow {{ image: url(:/prefixopt/ui/chevron-up.svg); width: 11px; height: 11px; }}
+        QSpinBox::down-arrow {{ image: url(:/prefixopt/ui/chevron-down.svg); width: 11px; height: 11px; }}
+        QSpinBox::up-button:hover, QSpinBox::down-button:hover {{ background: {c["bg_button_hover"]}; }}
 
         /* --- Statusbar --- */
 
@@ -209,7 +106,7 @@ def _build_stylesheet(dark: bool) -> str:
             background-color: {c["statusbar_bg"]};
             border-top: 1px solid {c["statusbar_border"]};
             color: {c["text_muted"]};
-            font-size: 9pt;
+            font-size: {BODY_PT}pt;
             padding: 2px 8px;
         }}
 
@@ -259,7 +156,7 @@ def _build_stylesheet(dark: bool) -> str:
             subcontrol-position: top left;
             padding: 2px 8px;
             color: {c["text_group_title"]};
-            font-size: 10pt;
+            font-size: {BODY_PT}pt;
             font-weight: bold;
         }}
 
@@ -267,7 +164,7 @@ def _build_stylesheet(dark: bool) -> str:
 
         QLabel[role="description"] {{
             color: {c["text_desc"]};
-            font-size: 9pt;
+            font-size: {BODY_PT}pt;
             padding: 0 0 4px 0;
         }}
 
@@ -281,7 +178,8 @@ def _build_stylesheet(dark: bool) -> str:
             border-left: 1px solid {c["border_input_inset"]};
             border-radius: 4px;
             padding: 4px 6px;
-            selection-background-color: {c["border_focus"]};
+            selection-background-color: {c.get("selection", c["border_focus"])};
+            selection-color: {c.get("selection_text", "#ffffff")};
         }}
 
         QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus {{
@@ -316,11 +214,11 @@ def _build_stylesheet(dark: bool) -> str:
         }}
 
         QPushButton[primary="true"] {{
+            color: #07140c;
             background-color: {c["bg_button_primary"]};
-            color: #ffffff;
             border: none;
             font-weight: bold;
-            font-size: 10pt;
+            font-size: {BODY_PT}pt;
             padding: 7px 24px;
             min-height: 28px;
         }}
@@ -341,6 +239,11 @@ def _build_stylesheet(dark: bool) -> str:
 
         QPushButton[danger="true"]:hover {{
             background-color: {c["bg_button_danger_hover"]};
+        }}
+
+        QPushButton[primary="true"]:disabled, QToolButton:disabled {{
+            background-color: {c["bg_alt"]}; color: {c["text_muted"]};
+            border: 1px solid {c["border"]};
         }}
 
         /* --- Checkboxes & Radio --- */
@@ -379,7 +282,8 @@ def _build_stylesheet(dark: bool) -> str:
             background-color: {c["bg_input"]};
             color: {c["text"]};
             border: 1px solid {c["border"]};
-            selection-background-color: {c["border_focus"]};
+            selection-background-color: {c.get("selection", c["border_focus"])};
+            selection-color: {c.get("selection_text", "#ffffff")};
             selection-color: #ffffff;
         }}
 
@@ -390,12 +294,19 @@ def _build_stylesheet(dark: bool) -> str:
             color: {c["text"]};
             border: 1px solid {c["border"]};
             border-radius: 4px;
-            padding: 4px 8px;
+            padding: 4px 24px 4px 8px;
         }}
 
         QSpinBox:focus {{
             border: 1px solid {c["border_focus"]};
         }}
+
+        QLabel[operationState="Ready"], QLabel[operationState="Running"] {{ color: {c['border_focus']}; }}
+        QLabel[operationState="Stale"], QLabel[operationState="Cancelled"] {{ color: {c['warning']}; }}
+        QLabel[operationState="Error"] {{ color: {c['error']}; }}
+        QLabel[operationState] {{ border: 1px solid {c['border']}; border-radius: 4px; padding: 3px 7px; font-weight: bold; }}
+        QLabel[statusTone="error"] {{ color: {c.get("error", "#b91c1c")}; font-weight: bold; }}
+        QLabel[statusTone="warning"] {{ color: {c.get("warning", "#865800")}; }}
 
         /* --- Labels --- */
 
@@ -405,7 +316,7 @@ def _build_stylesheet(dark: bool) -> str:
 
         /* --- Table --- */
 
-        QTableWidget {{
+        QTableWidget, QTableView {{
             background-color: {c["bg_input"]};
             color: {c["text"]};
             border: 1px solid {c["border"]};
@@ -521,7 +432,7 @@ def _build_stylesheet(dark: bool) -> str:
         }}
 
         QMenu::item:selected {{
-            background-color: {c["border_focus"]};
+            background-color: {c.get("selection", c["border_focus"])};
             color: #ffffff;
         }}
     """
@@ -529,35 +440,29 @@ def _build_stylesheet(dark: bool) -> str:
 
 def run_gui() -> None:
     """Create the QApplication, main window and start the event loop."""
-    _set_windows_app_id()
+    from . import _setup_logging
+    _setup_logging()
+    set_windows_app_id()
 
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("prefixopt")
     app.setOrganizationName("prefixopt")
 
-    icon_path = _get_icon_path()
-    if icon_path is not None:
-        app_icon = QIcon(str(icon_path))
-        app.setWindowIcon(app_icon)
-        logger.info("Using application icon: %s", icon_path)
+    app_icon = configure_app_icon(app)
 
-    dark = _is_dark_theme(app)
-
-    if dark:
-        _apply_dark_palette(app)
-    else:
-        _apply_light_palette(app)
-
-    app.setStyleSheet(_build_stylesheet(dark))
-
-    logger.info("GUI started (dark=%s)", dark)
+    apply_matrix_theme(app)
+    logger.info("GUI started (theme=matrix)")
 
     window = MainWindow()
 
-    if icon_path is not None:
-        window.setWindowIcon(QIcon(str(icon_path)))
+    window.setWindowIcon(app_icon)
 
     window.show()
-    app.exec()
+    try:
+        app.exec()
+    finally:
+        # Includes reports whose result signal was queued when the app closed.
+        from .comparison_store import cleanup_stores
+        cleanup_stores()
 
     logger.info("GUI closed")

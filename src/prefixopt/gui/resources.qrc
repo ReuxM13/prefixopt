@@ -1,0 +1,10 @@
+<RCC>
+  <qresource prefix="/prefixopt">
+    <file alias="icon.ico">icon.ico</file>
+    <file alias="icon.png">icon.png</file>
+    <file alias="ui/chevron-down.svg">ui_assets/chevron-down.svg</file>
+    <file alias="ui/chevron-up.svg">ui_assets/chevron-up.svg</file>
+    <file alias="ui/check.svg">ui_assets/check.svg</file>
+    <file alias="ui/dot.svg">ui_assets/dot.svg</file>
+  </qresource>
+</RCC>

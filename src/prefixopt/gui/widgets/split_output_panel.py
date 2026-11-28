@@ -51,7 +51,9 @@ class SplitOutputPanel(QWidget):
         report_layout = QVBoxLayout(report_widget)
         report_layout.addWidget(QLabel(self._report_title))
         self.report_edit = QTextBrowser()
-        self.report_edit.setOpenExternalLinks(True)
+        from ..typography import configure_text_document
+        configure_text_document(self.report_edit)
+        self.report_edit.setOpenExternalLinks(False)
         report_layout.addWidget(self.report_edit)
         self.splitter.addWidget(report_widget)
 

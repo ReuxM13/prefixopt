@@ -16,9 +16,8 @@ Worst-case complexity is O(N) because every network is pushed and popped at
 most once.
 """
 
-from typing import Iterable, List, Union
-
 from ipaddress import IPv4Network, IPv6Network
+from typing import Iterable, List, Union
 
 
 def aggregate(

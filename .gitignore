@@ -64,3 +64,11 @@ log/
 
 # --- Project-specific ---
 lists/
+# Intersect range cache / export staging (normally removed at shutdown)
+.prefixopt-intersect-*.tmp
+
+# Merge audit export staging (removed after commit/cancellation)
+.prefixopt-merge-*.tmp
+
+.venv/
+.test-tmp*/

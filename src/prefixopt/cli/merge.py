@@ -12,7 +12,7 @@ from :mod:`core.operations.overlap`.
 import ipaddress
 import sys
 from pathlib import Path
-from typing import Dict, Generator, List, Optional, Set, Tuple
+from typing import Dict, Generator, List, Optional, Tuple
 
 import typer
 from rich.table import Table

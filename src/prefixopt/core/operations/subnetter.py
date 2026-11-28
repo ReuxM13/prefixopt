@@ -9,9 +9,8 @@ asks, for example, to split 10.0.0.0/8 into /32s - that would be ~16 million
 networks. The CLI uses a conservative default; tests can lower it.
 """
 
-from typing import List, Union
-
 from ipaddress import IPv4Network, IPv6Network
+from typing import List, Union
 
 
 def split_network(

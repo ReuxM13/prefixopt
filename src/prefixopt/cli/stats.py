@@ -9,11 +9,11 @@ any network in a list.
 
 import ipaddress
 import sys
+from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network
 from pathlib import Path
 from typing import List, Optional, Union
 
 import typer
-from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network
 from rich.table import Table
 
 from ..core.ip_counter import (

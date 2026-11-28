@@ -5,7 +5,6 @@ unchanged networks in an HTML report.
 
 
 from typing import Any
-from pathlib import Path
 
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
@@ -17,15 +16,15 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
-from .base_operation_tab import BaseOperationTab
+from ..comparison_worker import ComparisonThread as Worker
 from ..models import DiffReport
 from ..services import run_diff
 from ..widgets.input_panel import InputPanel
-from ..widgets.options_group import OptionsGroup
-from ..workers import Worker
+from ..widgets.workspace_options import WorkspaceOptions as OptionsGroup
+from .workspace_operation_tab import WorkspaceOperationTab
 
 
-class DiffTab(BaseOperationTab):
+class DiffTab(WorkspaceOperationTab):
 
     """Semantically compare two prefix lists (added/removed/unchanged)."""
 
@@ -33,6 +32,7 @@ class DiffTab(BaseOperationTab):
         """Set up the widget, build its UI and wire up signals."""
         super().__init__()
         self._init_ui()
+        self._finish_workspace()
 
     def _init_ui(self) -> None:
         """Construct and lay out all child widgets for this tab."""
@@ -119,17 +119,8 @@ class DiffTab(BaseOperationTab):
         return luminance < 0.5
 
     def _get_diff_colors(self) -> dict:
-        if self._is_dark_theme():
-            return {
-                "added": "#4ec9b0",
-                "removed": "#f44747",
-                "unchanged": "#569cd6",
-            }
-        return {
-            "added": "#22863a",
-            "removed": "#cb2431",
-            "unchanged": "#0366d6",
-        }
+        from ..theme import MATRIX
+        return {"added": MATRIX["mask"], "removed": MATRIX["error"], "unchanged": MATRIX["text_muted"]}
 
     def _update_state(self, _: Any = None) -> None:
         """Enable/disable the Run button based on current input validity."""
@@ -154,7 +145,7 @@ class DiffTab(BaseOperationTab):
             ipv6_only=self.ipv6_only.isChecked(),
             strict=self.strict.isChecked(),
         )
-        worker.signals.result.connect(self._on_diff_result)
+        self._connect_result(worker, self._on_diff_result)
         worker.signals.error.connect(self._on_error)
         self._start_worker(worker, "Calculating diff...")
 
@@ -258,10 +249,8 @@ class DiffTab(BaseOperationTab):
 
     def trigger_open(self) -> None:
         """Programmatically open a file for this tab (used by Ctrl+O)."""
-        if self.new_input.get_data_source() is None:
-            self.new_input.browse_button.click()
-            return
-        self.old_input.browse_button.click()
+        self._set_inputs_visible(True, manual=True)
+        self._tabbed_inputs[self.source_tabs.currentIndex()].browse_button.click()
 
     def trigger_run(self) -> None:
         """Programmatically run this tab's operation (used by Ctrl+R)."""
@@ -270,16 +259,19 @@ class DiffTab(BaseOperationTab):
 
     def save_settings(self) -> dict:
         """Serialise this tab's widget state for persistence."""
-        return {
+        return self._save_workspace_settings({
             "mode": self.mode.currentText(),
             "summary_only": self.summary_only.isChecked(),
             "ipv4_only": self.ipv4_only.isChecked(),
             "ipv6_only": self.ipv6_only.isChecked(),
             "strict": self.strict.isChecked(),
-        }
+        })
 
     def load_settings(self, state: dict) -> None:
         """Restore widget state previously saved by save_settings."""
+        if not isinstance(state, dict) or self._is_running:
+            return
+        self._load_workspace_settings(state)
         if not state:
             return
 

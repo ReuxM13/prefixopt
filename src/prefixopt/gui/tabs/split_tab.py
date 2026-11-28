@@ -1,6 +1,7 @@
 """
-Split tab: de-aggregate each input network into subnets of a chosen prefix
-length, with optional comment inheritance/annotation.
+Legacy Split widget retained for import compatibility and regression tests.
+Not registered in MainWindow; new users use Optimize list → Split. Removal
+requires a separate compatibility decision during the planned code review.
 """
 
 
@@ -8,25 +9,25 @@ from typing import Any
 
 from PySide6.QtWidgets import (
     QCheckBox,
-    QLineEdit,
     QComboBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QSpinBox,
 )
 
-from .base_operation_tab import BaseOperationTab
+from ..comparison_worker import ComparisonThread as Worker
 from ..models import SplitResult
 from ..services import run_split
-from ..widgets.input_panel import InputPanel
-from ..widgets.options_group import OptionsGroup
 from ..widgets.comment_options import CommentAnnotationMixin
-from ..workers import Worker
+from ..widgets.input_panel import InputPanel
+from ..widgets.workspace_options import WorkspaceOptions as OptionsGroup
+from .workspace_operation_tab import WorkspaceOperationTab
 
 
-class SplitTab(BaseOperationTab, CommentAnnotationMixin):
+class SplitTab(WorkspaceOperationTab, CommentAnnotationMixin):
 
     """De-aggregate networks into smaller subnets of a chosen length."""
 
@@ -34,6 +35,7 @@ class SplitTab(BaseOperationTab, CommentAnnotationMixin):
         """Set up the widget, build its UI and wire up signals."""
         super().__init__()
         self._init_ui()
+        self._finish_workspace()
 
     def _init_ui(self) -> None:
         """Construct and lay out all child widgets for this tab."""
@@ -132,7 +134,7 @@ class SplitTab(BaseOperationTab, CommentAnnotationMixin):
         append_comment = self.get_append_comment()
         if (keep_comments or append_comment) and fmt == "csv":
             self.output_panel.set_text("Error: Cannot use comments with CSV format.")
-            self.progress_panel.set_status("Error")
+            self.progress_panel.set_state("Error", "Error")
             return
         worker = Worker(
             run_split,
@@ -143,14 +145,14 @@ class SplitTab(BaseOperationTab, CommentAnnotationMixin):
             append_comment,
             self.keep_existing_comments.isChecked(),
         )
-        worker.signals.result.connect(self._on_split_result)
+        self._connect_result(worker, self._on_split_result)
         worker.signals.error.connect(self._on_error)
         self._start_worker(worker, "Splitting...")
 
     def _on_split_result(self, result: SplitResult) -> None:
         """Handle the split result event."""
         self._expand_output()
-        self.output_panel.set_text(result.formatted_text)
+        self.output_panel.set_text(result.formatted_text, preserve_markup=True)
         self.progress_panel.set_status(
             f"Done. Generated {result.total_count} subnets"
         )
@@ -158,6 +160,7 @@ class SplitTab(BaseOperationTab, CommentAnnotationMixin):
 
     def trigger_open(self) -> None:
         """Programmatically open a file for this tab (used by Ctrl+O)."""
+        self._set_inputs_visible(True, manual=True)
         self.input_panel.browse_button.click()
 
     def trigger_run(self) -> None:
@@ -167,16 +170,19 @@ class SplitTab(BaseOperationTab, CommentAnnotationMixin):
 
     def save_settings(self) -> dict:
         """Serialise this tab's widget state for persistence."""
-        return {
+        return self._save_workspace_settings({
             "target_length": self.target_length.value(),
             "keep_comments": self.keep_comments.isChecked(),
             "append_comment": self.append_comment.text(),
             "keep_existing_comments": self.keep_existing_comments.isChecked(),
             "output_format": self.output_format.currentText(),
-        }
+        })
 
     def load_settings(self, state: dict) -> None:
         """Restore widget state previously saved by save_settings."""
+        if not isinstance(state, dict) or self._is_running:
+            return
+        self._load_workspace_settings(state)
         if not state:
             return
 

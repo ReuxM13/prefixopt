@@ -10,9 +10,8 @@ parent always precedes its children. If the caller has already sorted the data
 it can pass ``assume_sorted=True`` to skip the redundant sort.
 """
 
-from typing import Iterable, List, Union
-
 from ipaddress import IPv4Network, IPv6Network
+from typing import Iterable, List, Union
 
 
 def remove_nested(

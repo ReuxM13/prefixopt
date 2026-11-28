@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QLabel,
     QLineEdit,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -36,6 +37,7 @@ class PrefixInputWidget(QWidget):
         self._label = label
         self._placeholder = placeholder
         self._init_ui()
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
 
     def _init_ui(self) -> None:
         """Construct and lay out the child widgets."""

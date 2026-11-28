@@ -10,10 +10,10 @@ Contains:
 
 import sys
 from enum import Enum
+from ipaddress import IPv4Network, IPv6Network
 from pathlib import Path
 from typing import Iterable, Optional, TextIO, Union
 
-from ipaddress import IPv4Network, IPv6Network
 from rich.console import Console
 
 # One console is shared across commands so Rich's colour/terminal detection is

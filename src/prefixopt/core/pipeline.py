@@ -21,9 +21,9 @@ from .ip_utils import IPNet
 # Operations are imported with explicit aliases to avoid name clashes with the
 # boolean flags of this function (e.g. ``aggregate`` the flag vs. the function).
 from .operations import aggregate as aggregate_op
+from .operations import filter_special as filter_special_op
 from .operations import remove_nested as remove_nested_op
 from .operations import sort_networks as sort_networks_op
-from .operations import filter_special as filter_special_op
 
 
 def process_prefixes(

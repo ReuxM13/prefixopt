@@ -10,40 +10,27 @@ active tab.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QEvent, QTimer, QUrl, Qt
-from PySide6.QtGui import QCloseEvent, QKeyEvent, QKeySequence, QShortcut, QShowEvent
-try:
-    from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-    _MULTIMEDIA_AVAILABLE = True
-except ImportError:  # pragma: no cover - backend missing on minimal systems
-    QAudioOutput = QMediaPlayer = None  # type: ignore
-    _MULTIMEDIA_AVAILABLE = False
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut, QShowEvent
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
     QStatusBar,
     QTabWidget,
-    QWidget,
 )
 
 from .settings_manager import SettingsManager
+from .settings_migration import migrate_list_settings, restore_active_key
 from .tabs.base_operation_tab import BaseOperationTab
 from .tabs.check_tab import CheckTab
-from .tabs.diff_tab import DiffTab
 from .tabs.exclude_tab import ExcludeTab
 from .tabs.filter_tab import FilterTab
 from .tabs.intersect_tab import IntersectTab
 from .tabs.merge_tab import MergeTab
 from .tabs.optimize_tab import OptimizeTab
-from .tabs.split_tab import SplitTab
 from .tabs.stats_tab import StatsTab
-
-_EASTER_EGG_WORD = "sraka"
-_EASTER_EGG_BG = "#5C4033"
-_EASTER_EGG_DURATION_MS = 30000
 
 
 class MainWindow(QMainWindow):
@@ -60,19 +47,11 @@ class MainWindow(QMainWindow):
         self._tab_widgets: dict[str, BaseOperationTab] = {}
         self._splitters_restored = False
 
-        self._key_buffer: list[str] = []
-        self._saved_stylesheet: str = ""
-        self._easter_active = False
-
-        self._media_player: Optional[QMediaPlayer] = None
-        self._audio_output: Optional[QAudioOutput] = None
-
         self._setup_default_geometry()
         self._init_ui()
         self._setup_statusbar()
         self._setup_shortcuts()
         self._restore_saved_state()
-        QTimer.singleShot(100, self._do_install_key_spy)
 
     def _setup_default_geometry(self) -> None:
         screen = QApplication.primaryScreen()
@@ -95,9 +74,7 @@ class MainWindow(QMainWindow):
             ("filter", "Filter", FilterTab()),
             ("merge", "Merge", MergeTab()),
             ("intersect", "Intersect", IntersectTab()),
-            ("diff", "Diff", DiffTab()),
             ("exclude", "Exclude", ExcludeTab()),
-            ("split", "Split", SplitTab()),
             ("stats", "Stats", StatsTab()),
             ("check", "Check", CheckTab()),
         ]
@@ -123,7 +100,6 @@ class MainWindow(QMainWindow):
             f"{tab_name} - Ctrl+R to run, Ctrl+O to open, "
             f"Ctrl+S to save, Ctrl+Q to quit"
         )
-        QTimer.singleShot(50, self._do_install_key_spy)
 
     def _setup_shortcuts(self) -> None:
         QShortcut(QKeySequence("Ctrl+O"), self).activated.connect(
@@ -162,11 +138,17 @@ class MainWindow(QMainWindow):
         if geometry is not None:
             self.restoreGeometry(geometry)
 
-        self._settings.load_all()
-
         current_tab = self._settings.load_main_window_current_tab()
-        if 0 <= current_tab < self.tabs.count():
-            self.tabs.setCurrentIndex(current_tab)
+        active_key = restore_active_key(self._settings.settings, current_tab)
+        optimize_state = migrate_list_settings(
+            self._settings.settings.value("tabs/optimize"),
+            self._settings.settings.value("tabs/split"), active_key,
+        )
+        self._settings.load_all()
+        self._tab_widgets["optimize"].load_settings(optimize_state)
+        if active_key == "split":
+            active_key = "optimize"
+        self.tabs.setCurrentWidget(self._tab_widgets.get(active_key, self._tab_widgets["optimize"]))
 
         if self._settings.load_main_window_maximized():
             self.setWindowState(self.windowState() | Qt.WindowMaximized)
@@ -177,6 +159,10 @@ class MainWindow(QMainWindow):
             maximized=self.isMaximized(),
             current_tab=self.tabs.currentIndex(),
         )
+        active_key = next((key for key, widget in self._tab_widgets.items()
+                           if widget is self.tabs.currentWidget()), "optimize")
+        self._settings.settings.setValue("main_window/current_tab_key", active_key)
+        self._settings.settings.setValue("main_window/tab_layout_version", 9)
         self._save_splitters()
         self._settings.save_all()
 
@@ -193,10 +179,11 @@ class MainWindow(QMainWindow):
             if split_output is not None:
                 nested_splitter = split_output.get_nested_splitter()
                 if nested_splitter is not None:
-                    self._settings.save_splitter_sizes(
-                        f"{key}/nested",
-                        nested_splitter.sizes(),
-                    )
+                    sizes = nested_splitter.sizes()
+                    # A never-opened stacked tab reports [0, 0]. Do not
+                    # overwrite a usable saved report/output ratio with it.
+                    if len(sizes) >= 2 and any(size > 0 for size in sizes):
+                        self._settings.save_splitter_sizes(f"{key}/nested", sizes)
 
     def _restore_splitters(self) -> None:
         for key, tab in self._tab_widgets.items():
@@ -213,7 +200,8 @@ class MainWindow(QMainWindow):
                     sizes = self._settings.load_splitter_sizes(
                         f"{key}/nested"
                     )
-                    if len(sizes) >= 2:
+                    if (len(sizes) >= 2 and all(size >= 0 for size in sizes)
+                            and any(size > 0 for size in sizes)):
                         nested_splitter.setSizes(sizes)
 
     def _current_tab(self) -> Optional[BaseOperationTab]:
@@ -242,97 +230,6 @@ class MainWindow(QMainWindow):
         if action_type == "copy":
             tab.trigger_copy()
 
-    def _do_install_key_spy(self) -> None:
-        from PySide6.QtWidgets import (
-            QAbstractButton,
-            QAbstractScrollArea,
-            QComboBox,
-            QLineEdit,
-            QPlainTextEdit,
-            QSpinBox,
-            QTabBar,
-            QTextEdit,
-        )
-
-        target_types = (
-            QLineEdit,
-            QPlainTextEdit,
-            QTextEdit,
-            QComboBox,
-            QSpinBox,
-            QTabBar,
-            QAbstractButton,
-            QAbstractScrollArea,
-        )
-
-        for widget in self.findChildren(QWidget):
-            if isinstance(widget, target_types):
-                widget.installEventFilter(self)
-
-    def eventFilter(self, obj: object, event: QEvent) -> bool:
-        """Perform eventFilter."""
-        if event.type() == QEvent.Type.KeyPress:
-            key_event: QKeyEvent = event
-
-            if key_event.isAutoRepeat():
-                return False
-
-            text = key_event.text().lower()
-
-            if text and text.isalpha():
-                self._key_buffer.append(text)
-                buffer_len = len(_EASTER_EGG_WORD)
-
-                if len(self._key_buffer) > buffer_len:
-                    self._key_buffer = self._key_buffer[-buffer_len:]
-
-                if "".join(self._key_buffer) == _EASTER_EGG_WORD:
-                    self._key_buffer.clear()
-                    self._trigger_easter_egg()
-
-        return False
-
-    def _trigger_easter_egg(self) -> None:
-        if self._easter_active:
-            return
-
-        self._easter_active = True
-
-        app = QApplication.instance()
-        self._saved_stylesheet = app.styleSheet()
-
-        app.setStyleSheet(
-            self._saved_stylesheet
-            + f"\n* {{ background-color: {_EASTER_EGG_BG} !important; }}"
-        )
-
-        self._play_sound()
-
-        QTimer.singleShot(
-            _EASTER_EGG_DURATION_MS, self._deactivate_easter_egg
-        )
-
-    def _deactivate_easter_egg(self) -> None:
-        app = QApplication.instance()
-        app.setStyleSheet(self._saved_stylesheet)
-        self._easter_active = False
-
-    def _play_sound(self) -> None:
-        """Play the easter-egg sound if QtMultimedia is available."""
-        if not _MULTIMEDIA_AVAILABLE:
-            return
-        sound_path = Path(__file__).parent / "m.mp3"
-        if not sound_path.exists():
-            return
-
-        self._audio_output = QAudioOutput()
-        self._audio_output.setVolume(1.0)
-
-        self._media_player = QMediaPlayer()
-        self._media_player.setAudioOutput(self._audio_output)
-        self._media_player.setSource(QUrl.fromLocalFile(str(sound_path)))
-        self._media_player.play()
-
     def showEvent(self, event: QShowEvent) -> None:
         """Perform showEvent."""
         super().showEvent(event)
@@ -345,7 +242,13 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Perform closeEvent."""
+        from .widgets.output_panel import OutputPanel
+        for panel in self.findChildren(OutputPanel):
+            panel.shutdown_export()
         for widget in self._tab_widgets.values():
+            panel = getattr(widget, "output_panel", None)
+            if isinstance(panel, OutputPanel):
+                panel.shutdown_export()
             widget._graceful_shutdown()
 
         self._save_state()

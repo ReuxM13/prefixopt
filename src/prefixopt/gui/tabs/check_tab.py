@@ -5,7 +5,7 @@ a source list, listing the containing networks.
 
 
 import logging
-from pathlib import Path
+from html import escape
 from typing import Any
 
 from PySide6.QtGui import QPalette
@@ -15,19 +15,19 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
-from .. import LOG_DIR
-from .base_operation_tab import BaseOperationTab
+from ..comparison_worker import ComparisonThread as Worker
 from ..models import CheckResult
 from ..services import run_check
+from ..typography import SECTION_PT, font_style
 from ..widgets.input_panel import InputPanel
 from ..widgets.prefix_input_widget import PrefixInputWidget
 from ..widgets.split_output_panel import SplitOutputPanel
-from ..workers import Worker
+from .workspace_operation_tab import WorkspaceOperationTab
 
 logger = logging.getLogger("prefixopt.gui.tab.check")
 
 
-class CheckTab(BaseOperationTab):
+class CheckTab(WorkspaceOperationTab):
 
     """Look up whether a target IP/prefix is covered by a source list."""
 
@@ -35,6 +35,7 @@ class CheckTab(BaseOperationTab):
         """Set up the widget, build its UI and wire up signals."""
         super().__init__()
         self._init_ui()
+        self._finish_workspace()
 
     @property
     def _error_display_widget(self) -> SplitOutputPanel:
@@ -102,29 +103,19 @@ class CheckTab(BaseOperationTab):
         return luminance < 0.5
 
     def _build_found_html(self, result: CheckResult) -> str:
-        dark = self._is_dark_theme()
-
-        if dark:
-            color_found = "#4ec9b0"
-            color_net = "#569cd6"
-            color_bg = "#1e1e1e"
-            color_text = "#d4d4d4"
-        else:
-            color_found = "#107c10"
-            color_net = "#0078d4"
-            color_bg = "#ffffff"
-            color_text = "#1e1e1e"
+        from ..theme import MATRIX
+        color_found, color_net = MATRIX['mask'], MATRIX['mask']
+        color_bg, color_text = MATRIX['bg'], MATRIX['text']
 
         parts = [
-            f'<html><body style="font-family: Consolas, monospace; '
-            f'font-size: 10pt; color: {color_text}; '
+            f'<html><body style="{font_style()} color: {color_text}; '
             f'background-color: {color_bg}; margin: 6px;">'
         ]
 
         parts.append(
-            f'<p style="font-size: 11pt; color: {color_found}; '
+            f'<p style="font-size: {SECTION_PT}pt; color: {color_found}; '
             f'font-weight: bold;">'
-            f"✔ '{result.target}' is contained in the source list</p>"
+            f"✔ '{escape(result.target)}' is contained in the source list</p>"
         )
         parts.append(
             f"<p>Found in "
@@ -143,18 +134,16 @@ class CheckTab(BaseOperationTab):
         return "".join(parts)
 
     def _build_not_found_html(self, result: CheckResult) -> str:
-        dark = self._is_dark_theme()
-        color_not = "#f44747" if dark else "#cb2431"
-        color_bg = "#1e1e1e" if dark else "#ffffff"
-        color_text = "#d4d4d4" if dark else "#1e1e1e"
+        from ..theme import MATRIX
+        color_not = MATRIX['warning']
+        color_bg, color_text = MATRIX['bg'], MATRIX['text']
 
         return (
-            f'<html><body style="font-family: Consolas, monospace; '
-            f'font-size: 10pt; color: {color_text}; '
+            f'<html><body style="{font_style()} color: {color_text}; '
             f'background-color: {color_bg}; margin: 6px;">'
-            f'<p style="font-size: 11pt; color: {color_not}; '
+            f'<p style="font-size: {SECTION_PT}pt; color: {color_not}; '
             f'font-weight: bold;">'
-            f"✘ '{result.target}' is NOT contained in any network "
+            f"✘ '{escape(result.target)}' is NOT contained in any network "
             f"from the source.</p>"
             f"</body></html>"
         )
@@ -174,7 +163,7 @@ class CheckTab(BaseOperationTab):
             return
 
         worker = Worker(run_check, target, source)
-        worker.signals.result.connect(self._on_check_result)
+        self._connect_result(worker, self._on_check_result)
         worker.signals.error.connect(self._on_error)
         self._start_worker(worker, "Checking...")
 
@@ -199,6 +188,7 @@ class CheckTab(BaseOperationTab):
 
     def trigger_open(self) -> None:
         """Programmatically open a file for this tab (used by Ctrl+O)."""
+        self._set_inputs_visible(True, manual=True)
         self.source_input.browse_button.click()
 
     def trigger_run(self) -> None:
@@ -208,8 +198,11 @@ class CheckTab(BaseOperationTab):
 
     def save_settings(self) -> dict:
         """Serialise this tab's widget state for persistence."""
-        return {}
+        return self._save_workspace_settings({})
 
     def load_settings(self, state: dict) -> None:
         """Restore widget state previously saved by save_settings."""
+        if not isinstance(state, dict) or self._is_running:
+            return
+        self._load_workspace_settings(state)
         pass
