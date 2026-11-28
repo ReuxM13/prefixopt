@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from ..comparison_worker import ComparisonThread as Worker
 from ..models import StatsResult
+from ..output_formatter import format_statistics
 from ..services import run_stats
 from ..widgets.input_panel import InputPanel
 from .workspace_operation_tab import WorkspaceOperationTab
@@ -172,7 +173,7 @@ class StatsTab(WorkspaceOperationTab):
                 "<tr><th>Prefix</th>"
                 "<th style='text-align:right;'>Count</th></tr>"
             )
-            for prefix, count in result.duplicates:
+            for prefix, count in result.duplicates[:500]:
                 parts.append(
                     f"<tr>"
                     f'<td class="dup">{prefix}</td>'
@@ -180,6 +181,8 @@ class StatsTab(WorkspaceOperationTab):
                     f"</tr>"
                 )
             parts.append("</table>")
+            if len(result.duplicates) > 500:
+                parts.append("<p>Showing the first 500 duplicate prefixes. Copy/Save includes the complete report.</p>")
 
         if not show:
             parts.append(
@@ -209,7 +212,7 @@ class StatsTab(WorkspaceOperationTab):
     def _on_stats_result(self, result: StatsResult) -> None:
         """Handle the stats result event."""
         self._expand_output()
-        self.output_panel.set_html(self._build_html(result))
+        self.output_panel.set_html(self._build_html(result), full_text=result.formatted_text or format_statistics(result))
         self.progress_panel.set_status(
             f"Done. {result.original_prefix_count:,} prefixes analyzed"
         )

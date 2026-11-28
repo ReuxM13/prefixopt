@@ -36,7 +36,8 @@ def normalize_comment(text: Optional[str]) -> str:
     """
     if text is None:
         return ""
-    cleaned = str(text).strip()
+    # A comment is always one physical line, including clipboard/API input.
+    cleaned = " ".join(str(text).splitlines()).strip()
     if not cleaned:
         return ""
     # Strip a user-supplied '#' so we don't end up with a doubled '##'.
@@ -173,3 +174,32 @@ def annotate_commented_networks(
         (net, apply_append_comment(comment, append_comment, keep_existing))
         for net, comment in items
     ]
+
+
+class CommentIndex:
+    """Most-specific nonempty parent comment, independent of source order.
+
+    At most 129 dictionary lookups per fragment; never scan all source rows.
+    """
+
+    def __init__(self, comments):
+        self._values = {}
+        lengths = {4: set(), 6: set()}
+        for net, comment in comments.items():
+            if comment:
+                self._values[(net.version, net.prefixlen, int(net.network_address))] = normalize_comment(comment)
+                lengths[net.version].add(net.prefixlen)
+        self._lengths = {v: sorted(values, reverse=True) for v, values in lengths.items()}
+
+    def get(self, fragment):
+        bits = fragment.max_prefixlen
+        address = int(fragment.network_address)
+        for length in self._lengths[fragment.version]:
+            if length > fragment.prefixlen:
+                continue
+            host_bits = bits - length
+            parent = (address >> host_bits) << host_bits
+            value = self._values.get((fragment.version, length, parent))
+            if value is not None:
+                return value
+        return ""

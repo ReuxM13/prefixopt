@@ -37,7 +37,7 @@ from .api import (
 )
 from .core.ip_utils import IPNet
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 
 __all__ = [
     "load",

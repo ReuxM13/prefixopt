@@ -19,8 +19,9 @@ from ..core.ip_utils import IPNet
 from ..core.operations.diff import calculate_diff
 from ..core.operations.sorter import sort_networks
 from ..core.pipeline import process_prefixes
+from ..data.atomic_output import atomic_text_writer
 from ..data.file_reader import read_networks
-from .common import console, is_interactive
+from .common import console, error_console, is_interactive
 
 
 class DiffMode(str, Enum):
@@ -122,7 +123,7 @@ def diff(
         if output_file:
             # File output uses simple markers that are easy to grep/parse.
             try:
-                with open(output_file, "w", encoding="utf-8") as f:
+                with atomic_text_writer(output_file) as f:
                     for net in sorted_added:
                         f.write(f"+ {net}\n")
                     for net in sorted_removed:
@@ -134,7 +135,7 @@ def diff(
                     f"(Mode: {mode.value})[/green]"
                 )
             except IOError as e:
-                console.print(f"[red]Error writing to file: {e}[/red]")
+                error_console.print(f"[red]Error writing to file: {e}[/red]")
                 sys.exit(1)
         else:
             # Interactive output with Rich colours.
@@ -173,5 +174,5 @@ def diff(
                     console.print(f"[blue]= {net}[/blue]")
 
     except Exception as e:
-        console.print(f"[red]Error: {e}[/red]")
+        error_console.print(f"[red]Error: {e}[/red]")
         sys.exit(1)

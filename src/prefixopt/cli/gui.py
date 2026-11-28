@@ -9,7 +9,7 @@ when the extras are missing.
 
 import typer
 
-from .common import console
+from .common import console, error_console
 
 
 def gui() -> None:
@@ -38,5 +38,5 @@ def gui() -> None:
     try:
         run_gui()
     except Exception as e:
-        console.print(f"[red]Error starting GUI: {e}[/red]")
+        error_console.print(f"[red]Error starting GUI: {e}[/red]")
         raise typer.Exit(code=1)

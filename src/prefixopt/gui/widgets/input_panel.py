@@ -349,4 +349,6 @@ class InputPanel(QWidget):
             self.file_mode_radio.blockSignals(False)
             self.text_mode_radio.blockSignals(False)
 
-        self.source_changed.emit()
+        # Radio signals were blocked: explicitly synchronize the visible page.
+        # _update_mode emits one final source_changed after geometry is correct.
+        self._update_mode()

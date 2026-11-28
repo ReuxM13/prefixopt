@@ -28,13 +28,14 @@ from ..comments import (
 )
 from ..core.ip_utils import IPNet, normalize_prefix
 from ..core.pipeline import process_prefixes
+from ..data.atomic_output import atomic_text_writer
 from ..data.file_reader import (
     read_networks,
     read_prefixes_with_comments,
     read_stream,
     read_stream_with_comments,
 )
-from .common import OutputFormat, console, handle_output
+from .common import OutputFormat, console, error_console, handle_output
 
 # A prefix together with its comment string (empty if none).
 CommentedItem = Tuple[IPNet, str]
@@ -104,7 +105,7 @@ def _write_commented_output(
     """Write commented output to a file or stdout and print a status line."""
     content = _render_commented_prefixes(items)
     if output_file:
-        with open(output_file, "w", encoding="utf-8") as f:
+        with atomic_text_writer(output_file) as f:
             f.write(content)
         console.print(
             success_message.format(count=len(items), path=output_file)
@@ -121,12 +122,12 @@ def _validate_comment_append_options(
 ) -> None:
     """Reject incompatible combinations of comment flags."""
     if append_comment and fmt == OutputFormat.csv:
-        console.print(
+        error_console.print(
             "[red]Error: Cannot use --append-comment with CSV format.[/red]"
         )
         sys.exit(1)
     if keep_existing_comments and not append_comment:
-        console.print(
+        error_console.print(
             "[red]Error: --keep-existing-comments requires "
             "--append-comment.[/red]"
         )
@@ -179,7 +180,7 @@ def optimize(
     """Optimise an IP prefix list (sort, remove nested, aggregate)."""
     try:
         if keep_comments and format == OutputFormat.csv:
-            console.print(
+            error_console.print(
                 "[red]Error: Cannot use --keep-comments with CSV format.[/red]"
             )
             sys.exit(1)
@@ -197,7 +198,7 @@ def optimize(
                 prefixes = list(read_stream(sys.stdin, strict=strict))
                 input_count = len(prefixes)
             else:
-                console.print(
+                error_console.print(
                     "[red]Error: No input provided. Give me a file or pipe "
                     "data via STDIN.[/red]"
                 )
@@ -233,7 +234,7 @@ def optimize(
             elif not sys.stdin.isatty():
                 source = read_stream_with_comments(sys.stdin, strict=strict)
             else:
-                console.print(
+                error_console.print(
                     "[red]Error: No input provided. Give me a file or pipe "
                     "data via STDIN.[/red]"
                 )
@@ -269,7 +270,7 @@ def optimize(
         elif not sys.stdin.isatty():
             prefixes = read_stream(sys.stdin, strict=strict)
         else:
-            console.print(
+            error_console.print(
                 "[red]Error: No input provided. Give me a file or pipe data "
                 "via STDIN.[/red]"
             )
@@ -286,7 +287,7 @@ def optimize(
         handle_output(processed_prefixes, format, output_file)
 
     except Exception as e:
-        console.print(f"[red]Error: {e}[/red]")
+        error_console.print(f"[red]Error: {e}[/red]")
         sys.exit(1)
 
 
@@ -333,11 +334,11 @@ def add(
         try:
             network_to_add = normalize_prefix(new_prefix, strict=strict)
         except ValueError as e:
-            console.print(f"[red]Error: {e}[/red]")
+            error_console.print(f"[red]Error: {e}[/red]")
             sys.exit(1)
 
         if keep_comments and format == OutputFormat.csv:
-            console.print(
+            error_console.print(
                 "[red]Error: Cannot use --keep-comments with CSV format.[/red]"
             )
             sys.exit(1)
@@ -386,7 +387,7 @@ def add(
         # Legacy keep-comments mode: add with an explicit marker comment.
         if keep_comments:
             if format == OutputFormat.csv:
-                console.print(
+                error_console.print(
                     "[red]Error: Cannot use --keep-comments with CSV "
                     "format.[/red]"
                 )
@@ -428,5 +429,5 @@ def add(
         handle_output(processed_prefixes, format, output_file)
 
     except Exception as e:
-        console.print(f"[red]Error: {e}[/red]")
+        error_console.print(f"[red]Error: {e}[/red]")
         sys.exit(1)

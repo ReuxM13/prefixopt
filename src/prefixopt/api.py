@@ -14,13 +14,14 @@ is the most stable integration surface for library users.
 
 import ipaddress
 import itertools
+from bisect import bisect_left
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, Tuple, Union
 
 from .core.ip_counter import get_prefix_statistics
 from .core.ip_utils import IPNet, is_subnet_of, normalize_prefix
+from .core.operations.coverage import normalize_intervals
 from .core.operations.diff import calculate_diff
-from .core.operations.overlap import find_two_list_overlaps
 from .core.operations.subnetter import split_network
 from .core.operations.subtractor import subtract_networks
 from .core.pipeline import process_prefixes
@@ -48,20 +49,21 @@ def load(source: InputSource) -> Iterator[IPNet]:
         ValueError: for unsupported input types.
     """
     if isinstance(source, Path):
-        if source.exists():
-            yield from read_networks(source, show_progress=False)
-            return
+        yield from read_networks(source, show_progress=False)
+        return
 
     if isinstance(source, str):
-        # Treat short strings that resolve to an existing file as a path,
-        # otherwise fall back to parsing the text itself.
-        try:
-            path_obj = Path(source)
-            if len(source) < 255 and path_obj.exists():
-                yield from read_networks(path_obj, show_progress=False)
-                return
-        except OSError:
-            pass
+        # Resolve the path first; never catch an error while actually reading
+        # an existing file and reinterpret its name as raw prefix data.
+        is_file = False
+        if len(source) < 255:
+            try:
+                is_file = Path(source).is_file()
+            except OSError:
+                pass
+        if is_file:
+            yield from read_networks(Path(source), show_progress=False)
+            return
 
         import io
 
@@ -94,7 +96,7 @@ def _optimize_with_comments(source: InputSource) -> List[Tuple[IPNet, str]]:
     # Detect whether the source is a real file so we can stream comments from
     # disk; non-file sources fall back to load().
     is_file = False
-    if isinstance(source, Path) and source.exists():
+    if isinstance(source, Path):
         is_file = True
     elif isinstance(source, str):
         try:
@@ -303,29 +305,20 @@ def intersect(source_a: InputSource, source_b: InputSource) -> List[IPNet]:
     list_a = list(load(source_a))
     list_b = list(load(source_b))
 
-    sorted_a = sorted(
-        list_a,
-        key=lambda n: (n.version, int(n.network_address), n.prefixlen),
-    )
-    sorted_b = sorted(
-        list_b,
-        key=lambda n: (n.version, int(n.network_address), n.prefixlen),
-    )
+    def participants(networks, other):
+        rows = {4: [], 6: []}
+        for version, start, end in normalize_intervals(other):
+            rows[version].append((start, end))
+        ends = {v: [end for _, end in intervals] for v, intervals in rows.items()}
+        for net in networks:
+            intervals = rows[net.version]
+            index = bisect_left(ends[net.version], int(net.network_address))
+            if index < len(intervals) and intervals[index][0] <= int(net.broadcast_address):
+                yield net
 
-    set_a = set(list_a)
-    set_b = set(list_b)
-    common = set_a.intersection(set_b)
-
-    raw_overlaps = find_two_list_overlaps(sorted_a, sorted_b)
-    for net1, net2 in raw_overlaps:
-        if net1 == net2:
-            continue
-        if net1 in common or net2 in common:
-            continue
-        common.add(net1)
-        common.add(net2)
-
-    return optimize(list(common))
+    # The contract needs participants, not N*M pairs. Avoid materializing
+    # quadratic pair sets for duplicate/nested feeds.
+    return optimize(list(participants(list_a, list_b)) + list(participants(list_b, list_a)))
 
 
 def split(target: str, length: int) -> List[IPNet]:
@@ -337,7 +330,15 @@ def split(target: str, length: int) -> List[IPNet]:
 def exclude(source: InputSource, target: InputSource) -> List[IPNet]:
     """Subtract networks in ``target`` from ``source`` (hole punching)."""
     src_iter = load(source)
-    dst_iter = load(target)
+    from .data.exclusion_reader import read_exclusions
+    if isinstance(target, str):
+        try:
+            path = Path(target)
+            if len(target) < 255 and path.is_file():
+                target = path
+        except OSError:
+            pass
+    dst_iter = read_exclusions(target)
 
     raw_result = subtract_networks(src_iter, dst_iter)
 

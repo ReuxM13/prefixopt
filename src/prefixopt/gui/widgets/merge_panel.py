@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QTableView,
     QTabWidget,
@@ -111,7 +110,8 @@ class MergePanel(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
         self.table.selectionModel().currentRowChanged.connect(self._show_origin)
         review_layout.addWidget(self.table, 1)
-        self.detail = QPlainTextEdit()
+        from .output_panel import ResultPlainTextEdit
+        self.detail = ResultPlainTextEdit()
         self.detail.setReadOnly(True)
         self.detail.setMaximumHeight(135)
         self.detail.setPlaceholderText("Select a row to see both complete original lines.")
@@ -142,6 +142,7 @@ class MergePanel(QWidget):
 
     def set_export_allowed(self, allowed):
         self._allowed = allowed
+        self.detail.set_copy_allowed(allowed)
         self.output_panel.set_export_allowed(allowed)
         if not allowed and self._worker is not None:
             self._worker.cancel()

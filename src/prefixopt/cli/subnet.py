@@ -19,14 +19,16 @@ import typer
 
 from ..comments import apply_append_comment
 from ..core.operations.subnetter import split_network
+from ..data.atomic_output import atomic_text_writer
 from ..data.file_reader import (
     read_networks,
     read_prefixes_with_comments,
     read_stream,
     read_stream_with_comments,
 )
-from .common import OutputFormat, console, handle_output
+from .common import OutputFormat, console, error_console, handle_output, is_interactive
 
+MAX_SPLIT_OUTPUT = 500_000
 
 def _write_commented_output(
     items: List[Tuple[Union[IPv4Network, IPv6Network], str]],
@@ -41,7 +43,7 @@ def _write_commented_output(
     if content:
         content += "\n"
     if output_file:
-        with open(output_file, "w", encoding="utf-8") as f:
+        with atomic_text_writer(output_file) as f:
             f.write(content)
         console.print(f"[green]Generated {len(items)} subnets[/green]")
     else:
@@ -93,17 +95,17 @@ def split(
     try:
         # Comments and CSV output are mutually exclusive.
         if keep_comments and format == OutputFormat.csv:
-            console.print(
+            error_console.print(
                 "[red]Error: Cannot use --keep-comments with CSV format.[/red]"
             )
             sys.exit(1)
         if append_comment and format == OutputFormat.csv:
-            console.print(
+            error_console.print(
                 "[red]Error: Cannot use --append-comment with CSV format.[/red]"
             )
             sys.exit(1)
         if keep_existing_comments and not append_comment:
-            console.print(
+            error_console.print(
                 "[red]Error: --keep-existing-comments requires "
                 "--append-comment.[/red]"
             )
@@ -120,7 +122,7 @@ def split(
         if input_file:
             if commented_mode:
                 for net, comment in read_prefixes_with_comments(input_file):
-                    for sub in split_network(net, target_length):
+                    for sub in split_network(net, target_length, max_subnets=MAX_SPLIT_OUTPUT - len(commented_result)):
                         effective_comment = (
                             comment
                             if (keep_comments or keep_existing_comments)
@@ -135,12 +137,12 @@ def split(
                         commented_result.append((sub, effective_comment))
             else:
                 for p in read_networks(input_file):
-                    result.extend(split_network(p, target_length))
+                    result.extend(split_network(p, target_length, max_subnets=MAX_SPLIT_OUTPUT - len(result)))
         elif not sys.stdin.isatty() and not prefix:
             # No explicit prefix and piped input available.
             if commented_mode:
                 for net, comment in read_stream_with_comments(sys.stdin):
-                    for sub in split_network(net, target_length):
+                    for sub in split_network(net, target_length, max_subnets=MAX_SPLIT_OUTPUT - len(commented_result)):
                         effective_comment = (
                             comment
                             if (keep_comments or keep_existing_comments)
@@ -155,7 +157,7 @@ def split(
                         commented_result.append((sub, effective_comment))
             else:
                 for p in read_stream(sys.stdin):
-                    result.extend(split_network(p, target_length))
+                    result.extend(split_network(p, target_length, max_subnets=MAX_SPLIT_OUTPUT - len(result)))
         elif prefix:
             # Single-prefix mode from the command line.
             network = ipaddress.ip_network(prefix, strict=False)
@@ -166,7 +168,7 @@ def split(
                     for sub in result
                 ]
         else:
-            console.print(
+            error_console.print(
                 "[red]Error: Either a prefix, an input file, or piped data "
                 "must be specified[/red]"
             )
@@ -176,11 +178,11 @@ def split(
             _write_commented_output(commented_result, output_file)
         else:
             handle_output(result, format, output_file)
-            if output_file or format == OutputFormat.list:
+            if output_file or (format == OutputFormat.list and is_interactive()):
                 console.print(
                     f"[green]Generated {len(result)} subnets[/green]"
                 )
 
     except Exception as e:
-        console.print(f"[red]Error: {e}[/red]")
+        error_console.print(f"[red]Error: {e}[/red]")
         sys.exit(1)

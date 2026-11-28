@@ -21,7 +21,7 @@ from ..core.ip_counter import (
     get_prefix_statistics,
 )
 from ..data.file_reader import read_networks, read_stream
-from .common import console
+from .common import console, error_console
 
 
 def stats(
@@ -48,7 +48,7 @@ def stats(
             prefixes = list(read_stream(sys.stdin, strict=strict))
             source_name = "STDIN"
         else:
-            console.print("[red]Error: No input provided.[/red]")
+            error_console.print("[red]Error: No input provided.[/red]")
             sys.exit(1)
 
         statistics = get_prefix_statistics(prefixes)
@@ -119,7 +119,7 @@ def stats(
                 console.print("[dim]No duplicate prefixes found.[/dim]")
 
     except Exception as e:
-        console.print(f"[red]Error: {e}[/red]")
+        error_console.print(f"[red]Error: {e}[/red]")
         sys.exit(1)
 
 
@@ -145,7 +145,7 @@ def check(
             else:
                 check_item = ipaddress.ip_address(ip_or_prefix)
         except ValueError:
-            console.print(
+            error_console.print(
                 f"[red]Error: Invalid IP address or prefix "
                 f"{ip_or_prefix}[/red]"
             )
@@ -156,7 +156,7 @@ def check(
         elif not sys.stdin.isatty():
             prefixes = read_stream(sys.stdin)
         else:
-            console.print("[red]Error: No input list provided.[/red]")
+            error_console.print("[red]Error: No input list provided.[/red]")
             sys.exit(1)
 
         containing_networks: List[Union[IPv4Network, IPv6Network]] = []
@@ -200,5 +200,5 @@ def check(
             )
 
     except Exception as e:
-        console.print(f"[red]Error: {e}[/red]")
+        error_console.print(f"[red]Error: {e}[/red]")
         sys.exit(1)

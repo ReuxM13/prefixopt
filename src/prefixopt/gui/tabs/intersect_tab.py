@@ -402,8 +402,7 @@ class IntersectTab(BaseOperationTab):
         self._stale = stale
         self.stale_banner.setVisible(stale)
         self.comparison.set_stale(stale)
-        output = self.split_output.get_output_panel()
-        output.set_export_allowed(self._has_result and not stale and not self._is_running)
+        self.split_output.set_export_allowed(self._has_result and not stale and not self._is_running)
 
     def _accept_result(self):
         self._has_result = True

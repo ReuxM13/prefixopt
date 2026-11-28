@@ -39,7 +39,7 @@ class FilterTab(WorkspaceOperationTab, CommentAnnotationMixin):
         """Construct and lay out all child widgets for this tab."""
         desc = QLabel(
             "Filter out private, loopback, multicast, reserved "
-            "and bogon prefixes."
+            "and bogon prefixes. Mixed allowed/excluded networks cause an error; use Exclude for hole punching."
         )
         desc.setProperty("role", "description")
         desc.setWordWrap(True)
@@ -72,10 +72,10 @@ class FilterTab(WorkspaceOperationTab, CommentAnnotationMixin):
         self.no_multicast.setToolTip("Remove 224.0.0.0/4 and ff00::/8")
 
         self.no_reserved = QCheckBox("Exclude reserved (IETF special use)")
-        self.no_reserved.setToolTip("Remove IETF special-use address blocks")
+        self.no_reserved.setToolTip("Fixed special-use policy, including CGNAT and documentation ranges; not a live routing feed")
 
         self.bogons = QCheckBox("Bogons (all of the above)")
-        self.bogons.setToolTip("Remove all of the above categories at once")
+        self.bogons.setToolTip("Apply all fixed special-use categories. Mixed networks are rejected, not split.")
 
         self.keep_comments = QCheckBox("Keep comments")
         self.keep_comments.setToolTip("Preserve line comments for prefixes that remain")

@@ -14,12 +14,11 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QLabel,
     QSplitter,
-    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
-from .output_panel import OutputPanel
+from .output_panel import OutputPanel, ResultTextBrowser
 
 
 class SplitOutputPanel(QWidget):
@@ -50,7 +49,7 @@ class SplitOutputPanel(QWidget):
         report_widget = QWidget()
         report_layout = QVBoxLayout(report_widget)
         report_layout.addWidget(QLabel(self._report_title))
-        self.report_edit = QTextBrowser()
+        self.report_edit = ResultTextBrowser()
         from ..typography import configure_text_document
         configure_text_document(self.report_edit)
         self.report_edit.setOpenExternalLinks(False)
@@ -78,6 +77,10 @@ class SplitOutputPanel(QWidget):
     def set_output_text(self, text: str) -> None:
         """Forward text to the lower output panel."""
         self.output_panel.set_text(text)
+
+    def set_export_allowed(self, allowed):
+        self.output_panel.set_export_allowed(allowed)
+        self.report_edit.set_copy_allowed(allowed)
 
     def get_output_panel(self) -> OutputPanel:
         """Return the underlying OutputPanel (used by save/copy shortcuts)."""

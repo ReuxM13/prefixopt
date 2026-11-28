@@ -72,3 +72,5 @@ lists/
 
 .venv/
 .test-tmp*/
+
+.prefixopt-output-*.tmp

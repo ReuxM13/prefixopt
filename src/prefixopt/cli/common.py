@@ -9,16 +9,20 @@ Contains:
 """
 
 import sys
+from contextlib import nullcontext
 from enum import Enum
 from ipaddress import IPv4Network, IPv6Network
 from pathlib import Path
-from typing import Iterable, Optional, TextIO, Union
+from typing import Iterable, Optional, Union
 
 from rich.console import Console
+
+from ..data.atomic_output import atomic_text_writer
 
 # One console is shared across commands so Rich's colour/terminal detection is
 # configured consistently for the whole process.
 console = Console()
+error_console = Console(stderr=True)
 
 
 def is_interactive() -> bool:
@@ -63,51 +67,20 @@ def handle_output(
     Exits:
         Calls ``sys.exit(1)`` if the output file cannot be opened/written.
     """
-    file_handle: TextIO
-    if output_file:
-        try:
-            file_handle = open(output_file, "w", encoding="utf-8")
-        except IOError as e:
-            console.print(f"[red]Error opening file: {e}[/red]")
-            sys.exit(1)
-    else:
-        file_handle = sys.stdout
-
     count = 0
     try:
-        # Enumerate so we know whether to emit a leading CSV separator.
-        for i, prefix in enumerate(prefixes):
-            prefix_str = str(prefix)
-
-            if fmt == OutputFormat.csv:
-                separator = "," if i > 0 else ""
-                file_handle.write(f"{separator}{prefix_str}")
-            else:
-                file_handle.write(f"{prefix_str}\n")
-
-            count = i + 1
-
-        # POSIX text files should end with a newline; in list mode each line
-        # already has one, for CSV we append it after the final element.
-        if fmt == OutputFormat.csv and count > 0:
-            file_handle.write("\n")
-
-        # Only print a success message when writing to a file - printing to
-        # stdout would corrupt piped output.
+        context = atomic_text_writer(output_file) if output_file else nullcontext(sys.stdout)
+        with context as file_handle:
+            for i, prefix in enumerate(prefixes):
+                if fmt == OutputFormat.csv:
+                    file_handle.write(("," if i else "") + str(prefix))
+                else:
+                    file_handle.write(str(prefix) + "\n")
+                count = i + 1
+            if fmt == OutputFormat.csv and count:
+                file_handle.write("\n")
         if output_file:
-            file_handle.close()
-            format_desc = (
-                "comma-separated" if fmt == OutputFormat.csv else "list"
-            )
-            console.print(
-                f"[green]Saved {count} prefixes to {output_file} "
-                f"({format_desc})[/green]"
-            )
-
-    except IOError as e:
-        console.print(f"[red]Error writing output: {e}[/red]")
+            console.print(f"[green]Saved {count} prefixes to {output_file} ({fmt.value})[/green]")
+    except OSError as exc:
+        error_console.print(f"[red]Error writing output: {exc}[/red]")
         sys.exit(1)
-    finally:
-        # Never close stdout; only close files we opened ourselves.
-        if output_file and not file_handle.closed:
-            file_handle.close()

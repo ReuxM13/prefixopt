@@ -18,13 +18,14 @@ import typer
 
 from ..comments import merge_comments, normalize_comment
 from ..core.operations.filter import filter_special
+from ..data.atomic_output import atomic_text_writer
 from ..data.file_reader import (
     read_networks,
     read_prefixes_with_comments,
     read_stream,
     read_stream_with_comments,
 )
-from .common import OutputFormat, console, handle_output
+from .common import OutputFormat, console, error_console, handle_output
 
 
 def _filter_flags(bogons: bool, **flags: bool) -> dict[str, bool]:
@@ -72,7 +73,7 @@ def filter(
     bogons: bool = typer.Option(
         False,
         "--bogons",
-        help="Exclude ALL special use networks",
+        help="Apply all fixed special-use categories (not a live routing feed). Mixed networks are errors.",
     ),
     format: OutputFormat = typer.Option(
         OutputFormat.list,
@@ -108,17 +109,17 @@ def filter(
     try:
         # Commented output is line-based; combining it with CSV makes no sense.
         if keep_comments and format == OutputFormat.csv:
-            console.print(
+            error_console.print(
                 "[red]Error: Cannot use --keep-comments with CSV format.[/red]"
             )
             sys.exit(1)
         if append_comment and format == OutputFormat.csv:
-            console.print(
+            error_console.print(
                 "[red]Error: Cannot use --append-comment with CSV format.[/red]"
             )
             sys.exit(1)
         if keep_existing_comments and not append_comment:
-            console.print(
+            error_console.print(
                 "[red]Error: --keep-existing-comments requires "
                 "--append-comment.[/red]"
             )
@@ -150,7 +151,7 @@ def filter(
                 else read_stream(sys.stdin, strict=strict)
             )
         else:
-            console.print("[red]Error: No input provided.[/red]")
+            error_console.print("[red]Error: No input provided.[/red]")
             sys.exit(1)
 
         if commented_mode:
@@ -183,7 +184,7 @@ def filter(
             removed_count = original_count - len(items)
 
             if output_file:
-                with open(output_file, "w", encoding="utf-8") as f:
+                with atomic_text_writer(output_file) as f:
                     f.write(content)
                 console.print(
                     f"[green]Saved {len(items)} prefixes to {output_file}[/green]"
@@ -210,5 +211,5 @@ def filter(
                 )
 
     except Exception as e:
-        console.print(f"[red]Error: {e}[/red]")
+        error_console.print(f"[red]Error: {e}[/red]")
         sys.exit(1)

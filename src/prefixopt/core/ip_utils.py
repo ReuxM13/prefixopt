@@ -36,6 +36,8 @@ def normalize_prefix(s: str, strict: bool = False) -> IPNet:
         ValueError: If the string cannot be interpreted as an IP/network.
     """
     s = s.strip()
+    if "%" in s:
+        raise ValueError("Scoped IPv6 addresses are not supported by prefix lists")
 
     if strict:
         # Strict mode: produce a clear, actionable error for mis-masked nets.

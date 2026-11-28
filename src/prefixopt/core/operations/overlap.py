@@ -4,7 +4,7 @@ Find overlapping networks between (or within) prefix lists.
 The overlap analysis powers the ``intersect`` command and the GUI's intersect
 tab. There are two main entry points:
 
-* :func:`find_two_list_overlaps` - two-pointer scan over two *sorted* lists
+* :func:`find_two_list_overlaps` - sweep over two *sorted* lists
   that reports every pair of networks whose address ranges intersect.
 * :func:`find_self_overlaps` - scan a single sorted list and report internal
   conflicts (a network covered by another in the same file).
@@ -15,7 +15,8 @@ from), while :func:`build_intersection_fragments` yields the concrete prefixes
 that represent the shared address space.
 """
 
-from typing import List, Set, Tuple
+from heapq import heappop, heappush, merge
+from typing import Dict, List, Set, Tuple
 
 from ..ip_utils import IPNet
 
@@ -23,58 +24,49 @@ from ..ip_utils import IPNet
 def find_two_list_overlaps(
     sorted_a: List[IPNet],
     sorted_b: List[IPNet],
+    max_pairs: int = 1_000_000,
 ) -> List[Tuple[IPNet, IPNet]]:
-    """Find overlapping pairs between two sorted network lists in O(N+M).
+    """Find every overlapping pair, including nested input networks.
 
     Both inputs must be sorted broadest-first (see :func:`sorter.sort_networks`).
-    The two-pointer scan advances whichever list element has the smaller
-    broadcast address, much like merging two sorted ranges.
+    Sweep network starts in order and retain active ranges from both sources.
+    Each new range overlaps every still-active range from the other source.
+    An end-address heap expires ranges without assuming their ends are sorted
+    (nested networks violate that assumption).
 
-    Args:
-        sorted_a: First sorted list.
-        sorted_b: Second sorted list.
-
-    Returns:
-        All ``(a, b)`` pairs whose address ranges overlap. Exact matches are
-        included.
+    For T = N + M inputs and K output pairs, time is O(T log T + K).
+    Working memory is O(T), in addition to the O(K) returned pairs. Duplicate
+    occurrences remain distinct, and IPv4 and IPv6 never overlap. If the
+    configurable pair cap is exceeded, raise instead of returning a partial
+    report or allocating an unbounded quadratic result.
     """
+    if not isinstance(max_pairs, int) or max_pairs < 1:
+        raise ValueError("Pair limit must be a positive integer")
     overlaps: List[Tuple[IPNet, IPNet]] = []
-    i, j = 0, 0
-    len_a, len_b = len(sorted_a), len(sorted_b)
+    active: List[Dict[int, IPNet]] = [{}, {}]
+    ends: List[List[Tuple[int, int]]] = [[], []]
+    family = None
 
-    while i < len_a and j < len_b:
-        n1, n2 = sorted_a[i], sorted_b[j]
-
-        # Keep the two pointers on the same IP version.
-        if n1.version < n2.version:
-            i += 1
-            continue
-        if n1.version > n2.version:
-            j += 1
-            continue
-
-        # Numeric bounds make overlap math trivial.
-        s1 = int(n1.network_address)
-        e1 = int(n1.broadcast_address)
-        s2 = int(n2.network_address)
-        e2 = int(n2.broadcast_address)
-
-        # Two ranges overlap when the later start is <= the earlier end.
-        if max(s1, s2) <= min(e1, e2):
-            overlaps.append((n1, n2))
-            # Advance the one that ends earlier so we don't miss later pairs.
-            if e1 < e2:
-                i += 1
-            elif e2 < e1:
-                j += 1
-            else:
-                i += 1
-                j += 1
-        elif e1 < s2:
-            # n1 is entirely before n2 - move the first pointer on.
-            i += 1
-        else:
-            j += 1
+    # Side and index make event keys unique without comparing IPNet objects.
+    events_a = ((n.version, int(n.network_address), 0, i, n)
+                for i, n in enumerate(sorted_a))
+    events_b = ((n.version, int(n.network_address), 1, i, n)
+                for i, n in enumerate(sorted_b))
+    for version, start, side, index, network in merge(events_a, events_b):
+        if version != family:
+            active = [{}, {}]
+            ends = [[], []]
+            family = version
+        for source in (0, 1):
+            while ends[source] and ends[source][0][0] < start:
+                _, expired = heappop(ends[source])
+                del active[source][expired]
+        for other in active[1 - side].values():
+            if len(overlaps) >= max_pairs:
+                raise ValueError("Too many overlap pairs for a pairwise report. Use the bounded GUI Intersect coverage matrix or deduplicate inputs.")
+            overlaps.append((network, other) if side == 0 else (other, network))
+        active[side][index] = network
+        heappush(ends[side], (int(network.broadcast_address), index))
 
     return overlaps
 

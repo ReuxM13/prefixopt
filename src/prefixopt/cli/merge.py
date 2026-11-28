@@ -28,8 +28,9 @@ from ..core.operations.overlap import (
 )
 from ..core.operations.sorter import sort_networks
 from ..core.pipeline import process_prefixes
+from ..data.atomic_output import atomic_text_writer
 from ..data.file_reader import read_networks, read_prefixes_with_comments
-from .common import OutputFormat, console, handle_output
+from .common import OutputFormat, console, error_console, handle_output
 
 
 def _deduplicate(
@@ -56,12 +57,12 @@ def _validate_comment_options(
 ) -> None:
     """Reject invalid combinations of merge comment flags."""
     if keep_comments and fmt == OutputFormat.csv:
-        console.print(
+        error_console.print(
             "[red]Error: Cannot use --keep-comments with CSV format.[/red]"
         )
         sys.exit(1)
     if keep_existing_comments and not append_comment:
-        console.print(
+        error_console.print(
             "[red]Error: --keep-existing-comments requires "
             "--append-comment.[/red]"
         )
@@ -69,7 +70,7 @@ def _validate_comment_options(
     if append_comment and not keep_comments:
         # Merge historically requires --keep-comments for comment annotation
         # because the flag disables aggregation (which would mix sources).
-        console.print(
+        error_console.print(
             "[red]Error: --append-comment requires --keep-comments.[/red]"
         )
         sys.exit(1)
@@ -175,7 +176,7 @@ def merge(
 
             content = _render_commented(merged_list)
             if output_file:
-                with open(output_file, "w", encoding="utf-8") as f:
+                with atomic_text_writer(output_file) as f:
                     f.write(content)
                 console.print(
                     f"[green]Merged {len(merged_list)} prefixes to "
@@ -197,7 +198,7 @@ def merge(
             handle_output(list(processed_prefixes), format, output_file)
 
     except Exception as e:
-        console.print(f"[red]Error: {e}[/red]")
+        error_console.print(f"[red]Error: {e}[/red]")
         sys.exit(1)
 
 
@@ -459,5 +460,5 @@ def intersect(
             )
 
     except Exception as e:
-        console.print(f"[red]Error: {e}[/red]")
+        error_console.print(f"[red]Error: {e}[/red]")
         sys.exit(1)

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
+from ...core.ip_utils import normalize_prefix
 from ..comparison_worker import ComparisonThread as Worker
 from ..models import CheckResult
 from ..services import run_check
@@ -124,11 +125,13 @@ class CheckTab(WorkspaceOperationTab):
         )
 
         parts.append("<ul style='margin: 4px 0;'>")
-        for net in result.containing_networks:
+        for net in result.containing_networks[:500]:
             parts.append(
                 f'<li style="color: {color_net};">{net}</li>'
             )
         parts.append("</ul>")
+        if len(result.containing_networks) > 500:
+            parts.append("<p>Showing the first 500 containing networks. Copy/Save exports the full output.</p>")
 
         parts.append("</body></html>")
         return "".join(parts)
@@ -162,6 +165,11 @@ class CheckTab(WorkspaceOperationTab):
         if target is None or source is None:
             return
 
+        try:
+            normalize_prefix(target)
+        except ValueError as exc:
+            self._on_error(f"ValueError: {exc}")
+            return
         worker = Worker(run_check, target, source)
         self._connect_result(worker, self._on_check_result)
         worker.signals.error.connect(self._on_error)

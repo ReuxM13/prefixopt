@@ -158,6 +158,8 @@ class StatsResult:
     ipv6_count: int = 0
     duplicates: List[Tuple[str, int]] = field(default_factory=list)
 
+    formatted_text: str = ""
+
 
 @dataclass
 class CheckResult:

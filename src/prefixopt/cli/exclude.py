@@ -18,16 +18,22 @@ from typing import Dict, List, Optional
 
 import typer
 
-from ..comments import apply_append_comment
-from ..core.ip_utils import IPNet, is_subnet_of, normalize_prefix
+from ..comments import (
+    CommentIndex,
+    apply_append_comment,
+    merge_comments,
+    normalize_comment,
+)
+from ..core.ip_utils import IPNet, normalize_prefix
 from ..core.operations.subtractor import subtract_networks
 from ..core.pipeline import process_prefixes
+from ..data.atomic_output import atomic_text_writer
 from ..data.file_reader import (
     read_networks,
     read_prefixes_with_comments,
     read_stream,
 )
-from .common import OutputFormat, console, handle_output, is_interactive
+from .common import OutputFormat, console, error_console, handle_output, is_interactive
 
 
 def _inherited_comment(
@@ -41,16 +47,7 @@ def _inherited_comment(
     otherwise we find the smallest source network that contains it and
     inherit that parent's comment (used after hole-punching).
     """
-    if fragment in comments_map:
-        return comments_map[fragment]
-    for original in source_prefixes:
-        if (
-            fragment.version == original.version
-            and is_subnet_of(fragment, original)
-            and original in comments_map
-        ):
-            return comments_map[original]
-    return ""
+    return CommentIndex(comments_map).get(fragment)
 
 
 def exclude(
@@ -100,19 +97,19 @@ def exclude(
     try:
         # Comment outputs are line-based and cannot be combined with CSV.
         if keep_comments and format == OutputFormat.csv:
-            console.print(
+            error_console.print(
                 "[red]Error: Cannot use --keep-comments with CSV "
                 "format.[/red]"
             )
             sys.exit(1)
         if append_comment and format == OutputFormat.csv:
-            console.print(
+            error_console.print(
                 "[red]Error: Cannot use --append-comment with CSV "
                 "format.[/red]"
             )
             sys.exit(1)
         if keep_existing_comments and not append_comment:
-            console.print(
+            error_console.print(
                 "[red]Error: --keep-existing-comments requires "
                 "--append-comment.[/red]"
             )
@@ -123,12 +120,13 @@ def exclude(
         exclude_list: List[IPNet] = []
         target_path = Path(target)
         if target_path.exists():
-            exclude_list = list(read_networks(target_path, strict=strict))
+            from ..data.exclusion_reader import read_exclusions
+            exclude_list = list(read_exclusions(target_path, strict=strict))
         else:
             try:
                 exclude_list = [normalize_prefix(target, strict=strict)]
             except ValueError:
-                console.print(
+                error_console.print(
                     f"[red]Error: '{target}' is not a valid IP prefix or "
                     "file.[/red]"
                 )
@@ -142,7 +140,7 @@ def exclude(
             # In comment mode we must read from a file (STDIN has no comments
             # support in exclude because target already takes the first arg).
             if not input_file:
-                console.print(
+                error_console.print(
                     "[red]Error: comment modes require an input file.[/red]"
                 )
                 sys.exit(1)
@@ -151,7 +149,7 @@ def exclude(
             ):
                 source_prefixes.append(net)
                 if comm:
-                    comments_map[net] = comm
+                    comments_map[net] = merge_comments(comments_map.get(net, ""), comm)
         else:
             if input_file:
                 source_prefixes = list(
@@ -160,8 +158,15 @@ def exclude(
             elif not sys.stdin.isatty():
                 source_prefixes = list(read_stream(sys.stdin, strict=strict))
             else:
-                console.print("[red]Error: No input provided.[/red]")
+                error_console.print("[red]Error: No input provided.[/red]")
                 sys.exit(1)
+
+        # Apply family selection before subtraction in every output mode,
+        # including comment preservation (which bypasses the final pipeline).
+        if ipv4_only:
+            source_prefixes = [net for net in source_prefixes if net.version == 4]
+        elif ipv6_only:
+            source_prefixes = [net for net in source_prefixes if net.version == 6]
 
         if is_interactive():
             status_cm = console.status("Processing exclusions...", spinner="dots")
@@ -184,7 +189,7 @@ def exclude(
                         ipv6_only=ipv6_only,
                     )
                     lines = [
-                        f"{net} # {append_comment.strip()}"
+                        f"{net} {normalize_comment(append_comment)}"
                         for net in final_result
                     ]
                 else:
@@ -198,11 +203,10 @@ def exclude(
                         )
                     )
                     lines = []
+                    comment_index = CommentIndex(comments_map)
                     for fragment in raw_result:
                         inherited = (
-                            _inherited_comment(
-                                fragment, comments_map, source_prefixes
-                            )
+                            comment_index.get(fragment)
                             if (keep_comments or keep_existing_comments)
                             else ""
                         )
@@ -224,7 +228,7 @@ def exclude(
                 if content:
                     content += "\n"
                 if output_file:
-                    with open(output_file, "w", encoding="utf-8") as f:
+                    with atomic_text_writer(output_file) as f:
                         f.write(content)
                     console.print(
                         f"[green]Saved {len(lines)} fragments to "
@@ -245,5 +249,5 @@ def exclude(
                 handle_output(list(final_result), format, output_file)
 
     except Exception as e:
-        console.print(f"[red]Error: {e}[/red]")
+        error_console.print(f"[red]Error: {e}[/red]")
         sys.exit(1)

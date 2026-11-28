@@ -6,7 +6,6 @@ therefore contribute both repeated and non-repeated prefixes.
 """
 
 import io
-import ipaddress
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,7 +13,6 @@ from typing import List, NamedTuple
 
 from ..data.file_reader import (
     MAX_FILE_SIZE_BYTES,
-    MAX_LINE_COUNT,
     extract_prefixes_from_text,
     read_stream,
     read_stream_with_comments,
@@ -123,7 +121,9 @@ class MergeAuditBuilder:
                 raise FileNotFoundError(f"File not found: {source}")
             if source.stat().st_size > MAX_FILE_SIZE_BYTES:
                 raise ValueError("File size exceeds safety limit for Merge.")
-            if source.suffix.lower() == ".json" and not keep_comments:
+            if source.suffix.lower() == ".json" and keep_comments:
+                raise ValueError("JSON with Keep comments is not supported. Disable comments or use a plain-text list.")
+            if source.suffix.lower() == ".json":
                 for net, origin in self._json_entries(source, source_number, strict):
                     self._record(net, origin)
                     yield net, ""
@@ -147,25 +147,16 @@ class MergeAuditBuilder:
 
     @staticmethod
     def _json_entries(path, source_number, strict):
-        import ijson
+        from ..data.json_reader import iter_json_prefix_values
 
         with path.open("rb") as stream:
-            try:
-                for index, item in enumerate(ijson.items(stream, "prefixes.item"), 1):
-                    if index > MAX_LINE_COUNT:
-                        raise ValueError(f"JSON array exceeds the limit of {MAX_LINE_COUNT} items.")
-                    text = str(item).strip()
-                    networks = extract_prefixes_from_text(text, strict=strict)
-                    if not networks:
-                        try:
-                            networks = [ipaddress.ip_network(text, strict=strict)]
-                        except ValueError:
-                            print(f"Warning: Invalid prefix '{text}' in JSON", file=sys.stderr)
-                    origin = MergeOrigin(source_number, index, str(item), True)
-                    for net in networks:
-                        yield net, origin
-            except ijson.JSONError as exc:
-                raise ValueError(f"Invalid or truncated JSON in {path.name}; no complete result available.") from exc
+            for index, item in enumerate(iter_json_prefix_values(stream, path.name), 1):
+                networks = extract_prefixes_from_text(item.strip(), strict=strict)
+                if not networks:
+                    print(f"Warning: Invalid prefix '{item}' in JSON", file=sys.stderr)
+                origin = MergeOrigin(source_number, index, item, True)
+                for net in networks:
+                    yield net, origin
 
     @property
     def unique_prefix_count(self):

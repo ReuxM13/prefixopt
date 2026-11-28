@@ -26,7 +26,12 @@ from typing import (
     Union,
 )
 
-from ..comments import apply_append_comment, merge_comments, normalize_comment
+from ..comments import (
+    CommentIndex,
+    apply_append_comment,
+    merge_comments,
+    normalize_comment,
+)
 from ..core.ip_counter import (
     count_unique_ips,
     get_duplicate_prefixes,
@@ -66,7 +71,7 @@ from .models import (
     SplitResult,
     StatsResult,
 )
-from .output_formatter import format_prefixes
+from .output_formatter import format_prefixes, format_statistics
 
 InputSource = Union[Path, str]
 
@@ -395,7 +400,7 @@ def run_merge(
         # Source 2 = existing (old/base) list.
         for ip, comment in audit.read(source2, 2, strict=strict):
             ip_str = str(ip)
-            if ip_str not in unique_map:
+            if ip_str not in unique_map or (not unique_map[ip_str] and comment):
                 unique_map[ip_str] = comment
 
         # Source 1 = incoming (new) list. Marker is applied to every Source 1
@@ -596,13 +601,29 @@ def run_exclude(
     ipv4_only: bool = False,
     ipv6_only: bool = False,
     strict: bool = False,
+    cancelled=None,
+    single_target=False,
 ) -> ExcludeResult:
     """Subtract target from source (hole punching), optionally inheriting/annotating comments."""
-    exclude_list = list(_load_networks(target, strict=strict))
+    from ..core.operations.coverage import check_cancelled
+    from ..data.exclusion_reader import read_exclusions
+
+    if ipv4_only and ipv6_only:
+        raise ValueError("Choose IPv4 only OR IPv6 only, not both")
+    check_cancelled(cancelled)
+    exclude_list = ([normalize_prefix(target, strict=strict)] if single_target
+                    else list(read_exclusions(target, strict=strict, cancelled=cancelled)))
+
+    def checked(rows):
+        for index, row in enumerate(rows):
+            if index % 512 == 0:
+                check_cancelled(cancelled)
+            yield row
+        check_cancelled(cancelled)
 
     if append_comment and not keep_existing_comments:
-        source_list = list(_load_networks(source, strict=strict))
-        raw_result = subtract_networks(source_list, exclude_list)
+        source_list = list(checked(_load_networks(source, strict=strict)))
+        raw_result = subtract_networks(source_list, exclude_list, cancelled=cancelled)
         result = list(
             process_prefixes(
                 raw_result,
@@ -625,32 +646,22 @@ def run_exclude(
         source_prefixes: List[IPNet] = []
         comments_map: dict[IPNet, str] = {}
 
-        for net, comm in _load_with_comments(source, strict=strict):
+        for net, comm in checked(_load_with_comments(source, strict=strict)):
             if (ipv4_only and net.version != 4) or (ipv6_only and net.version != 6):
                 continue
             source_prefixes.append(net)
             if comm:
-                comments_map[net] = comm
+                comments_map[net] = merge_comments(comments_map.get(net, ""), comm)
 
-        raw_result = subtract_networks(source_prefixes, exclude_list)
+        raw_result = subtract_networks(source_prefixes, exclude_list, cancelled=cancelled)
         raw_result.sort(
             key=lambda x: (x.version, int(x.network_address), x.prefixlen)
         )
 
+        comment_index = CommentIndex(comments_map)
         commented: List[Tuple[IPNet, str]] = []
-        for fragment in raw_result:
-            inherited = ""
-            if fragment in comments_map:
-                inherited = comments_map[fragment]
-            else:
-                for original in source_prefixes:
-                    if (
-                        fragment.version == original.version
-                        and is_subnet_of(fragment, original)
-                    ):
-                        if original in comments_map:
-                            inherited = comments_map[original]
-                            break
+        for fragment in checked(raw_result):
+            inherited = comment_index.get(fragment)
             if append_comment:
                 inherited = apply_append_comment(
                     inherited, append_comment, keep_existing_comments
@@ -666,8 +677,8 @@ def run_exclude(
             formatted_text=formatted_text,
         )
 
-    source_list = list(_load_networks(source, strict=strict))
-    raw_result = subtract_networks(source_list, exclude_list)
+    source_list = list(checked(_load_networks(source, strict=strict)))
+    raw_result = subtract_networks(source_list, exclude_list, cancelled=cancelled)
 
     result = list(
         process_prefixes(
@@ -701,7 +712,7 @@ def run_split(
     if keep_comments or append_comment:
         commented: List[Tuple[IPNet, str]] = []
         for net, comment in _load_with_comments(source, strict=strict):
-            for sub in split_network(net, target_length):
+            for sub in split_network(net, target_length, max_subnets=500_000 - len(commented)):
                 inherited = comment if keep_comments or keep_existing_comments else ""
                 if append_comment:
                     inherited = apply_append_comment(
@@ -718,7 +729,7 @@ def run_split(
     all_subnets: List[IPNet] = []
 
     for net in _load_networks(source, strict=strict):
-        subs = split_network(net, target_length)
+        subs = split_network(net, target_length, max_subnets=500_000 - len(all_subnets))
         all_subnets.extend(subs)
 
     formatted_text = format_prefixes(all_subnets, fmt)
@@ -739,7 +750,7 @@ def run_stats(source: InputSource, strict: bool = False) -> StatsResult:
 
     duplicates = get_duplicate_prefixes(data)
 
-    return StatsResult(
+    result = StatsResult(
         original_prefix_count=raw_stats["original_prefix_count"],
         optimized_prefix_count=raw_stats["optimized_prefix_count"],
         compression_ratio_percent=raw_stats["compression_ratio_percent"],
@@ -750,6 +761,9 @@ def run_stats(source: InputSource, strict: bool = False) -> StatsResult:
         ipv6_count=ipv6_count,
         duplicates=[(str(p), c) for p, c in duplicates],
     )
+
+    result.formatted_text = format_statistics(result)
+    return result
 
 
 def run_check(

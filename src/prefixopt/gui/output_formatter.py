@@ -40,3 +40,18 @@ def format_prefixes(
     if fmt == "csv":
         return ",".join(str(net) for net in prefixes) + "\n"
     return "\n".join(str(net) for net in prefixes) + "\n"
+
+
+def format_statistics(result):
+    """Complete plain report for copy/save; the HTML preview may be bounded."""
+    lines = ["Prefix List Statistics"]
+    for label, name in (("Original prefix count", "original_prefix_count"),
+                        ("Optimized prefix count", "optimized_prefix_count"),
+                        ("Compression ratio (%)", "compression_ratio_percent"),
+                        ("Original total IPs", "original_total_ips"),
+                        ("Unique IPs", "unique_ips"), ("Addresses saved", "addresses_saved"),
+                        ("IPv4 prefixes", "ipv4_count"), ("IPv6 prefixes", "ipv6_count")):
+        lines.append(f"{label}: {getattr(result, name):,}")
+    lines.append(f"Duplicate prefixes: {len(result.duplicates):,}")
+    lines.extend(f"{prefix}\t{count}" for prefix, count in result.duplicates)
+    return "\n".join(lines) + "\n"

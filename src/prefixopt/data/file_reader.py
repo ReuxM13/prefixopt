@@ -91,9 +91,12 @@ def parse_ipv4(text: str) -> List[str]:
 
 def parse_ipv6(text: str) -> List[str]:
     """Return all IPv6-looking tokens (with optional /mask) found in ``text``."""
-    ipv6_pattern = r"(?<![\w.:/])(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?:/[^\s,;#\]\)\}\x22\x27]+)?(?![\w.:/])"
+    # Lex the complete token, including a dotted IPv4 tail. Validity and
+    # segment lengths are checked by ipaddress, never by salvaging a substring.
+    ipv6_pattern = r"(?<![\w.:/%])[0-9a-fA-F.]*:[0-9a-fA-F:.]+(?:%[^\s,/;#\]\)\}\x22\x27]+)?(?:/[^\s,;#\]\)\}\x22\x27]+)?(?![\w.:/%])"
     matches = re.findall(ipv6_pattern, text)
-    return [match.strip() for match in matches]
+    return [match.strip() for match in matches
+            if match.split("/", 1)[0].split("%", 1)[0].count(":") >= 2]
 
 
 def parse_ipv4_ranges(text: str) -> List[IPv4Network]:
@@ -147,6 +150,11 @@ def normalize_single_ip(
     Returns:
         A network object or ``None``.
     """
+    if "%" in candidate:
+        raise ValueError("Scoped IPv6 addresses are not supported by prefix lists")
+    if candidate.count("/") > 1:
+        return None
+
     if strict:
         if "/" in candidate:
             try:
@@ -287,7 +295,7 @@ def _parse_lines_generator(
             # Fallback: the whole line might itself be a network (and contain
             # no characters the regex recognises).
             try:
-                yield ipaddress.ip_network(line, strict=strict)
+                yield ipaddress.ip_network(line.partition("#")[0].strip(), strict=strict)
             except ValueError:
                 # Unparseable line - silently skip.
                 pass
@@ -394,36 +402,15 @@ def _read_json_generator(
     Malformed/truncated JSON raises ValueError; callers must discard partial runs.
     """
     with open(path, "rb") as f:
-        import ijson  # lazy: heavy native dep, only needed for JSON
+        from .json_reader import iter_json_prefix_values
         wrapped_file = ProgressFileWrapper(f, progress, task_id)
-        parser_path = f"{key_name}.item"
-        count = 0
-        try:
-            for item in ijson.items(wrapped_file, parser_path):
-                count += 1
-                if count > MAX_LINE_COUNT:
-                    raise ValueError(
-                        f"JSON array exceeds the limit of {MAX_LINE_COUNT} items."
-                    )
-
-                prefix_text = str(item).strip()
-                extracted = extract_prefixes_from_text(
-                    prefix_text, strict=strict
-                )
-                if extracted:
-                    yield from extracted
-                else:
-                    try:
-                        yield ipaddress.ip_network(
-                            prefix_text, strict=strict
-                        )
-                    except ValueError:
-                        print(
-                            f"Warning: Invalid prefix '{prefix_text}' in JSON",
-                            file=sys.stderr,
-                        )
-        except ijson.JSONError as exc:
-            raise ValueError(f"Invalid or truncated JSON in {path.name}; no complete result available.") from exc
+        for item in iter_json_prefix_values(wrapped_file, path.name, key_name):
+            prefix_text = item.strip()
+            extracted = extract_prefixes_from_text(prefix_text, strict=strict)
+            if extracted:
+                yield from extracted
+            else:
+                print(f"Warning: Invalid prefix '{prefix_text}' in JSON", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------
@@ -524,11 +511,13 @@ def read_prefixes_with_comments(
 ) -> Generator[Tuple[Union[IPv4Network, IPv6Network], str], None, None]:
     """Read a file preserving inline ``# comments``.
 
-    Used by comment-aware operations (merge, exclude). Plain text only; CSV
-    and JSON are not supported in this mode because comments are not a natural
-    fit for those formats.
+    Used by comment-aware operations (merge, exclude). Text/CSV are parsed
+    as free-form lines, not named columns. JSON is explicitly rejected: its
+    structured prefix array must never become a free-form IP scan.
     """
     path = Path(file_path)
+    if path.suffix.lower() == ".json":
+        raise ValueError("JSON with Keep comments is not supported. Disable comments or use a plain-text list.")
     if path.stat().st_size > MAX_FILE_SIZE_BYTES:
         raise ValueError("File too large for merge with comments.")
 

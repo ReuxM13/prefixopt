@@ -10,6 +10,8 @@ are rendered; the full text is retained in memory for Save/Copy.
 import re
 from typing import Optional
 
+from PySide6.QtCore import QMimeData, Qt
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -17,7 +19,9 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
+    QTextBrowser,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -34,6 +38,52 @@ _PLACEHOLDER = "Results will appear here after running the operation."
 def strip_rich_tags(text: str) -> str:
     """Remove Rich console markup tags (``[tag]`` / ``[/tag]``) from ``text``."""
     return re.sub(r"\[/?[a-zA-Z]+\]", "", text)
+
+
+class _CopyGuard:
+    """Protect native Copy/context-menu/drag paths, not just toolbar buttons."""
+    copy_allowed = True
+
+    def set_copy_allowed(self, allowed):
+        self.copy_allowed = allowed
+        self.setTextInteractionFlags(
+            (Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard) if allowed else Qt.NoTextInteraction
+        )
+        if not allowed:
+            cursor = self.textCursor()
+            cursor.clearSelection()
+            self.setTextCursor(cursor)
+
+    def copy(self):
+        if self.copy_allowed:
+            super().copy()
+
+    def keyPressEvent(self, event):
+        if not self.copy_allowed and event.matches(QKeySequence.Copy):
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event):
+        if self.copy_allowed:
+            super().contextMenuEvent(event)
+        else:
+            event.accept()
+
+    def createMimeDataFromSelection(self):
+        return super().createMimeDataFromSelection() if self.copy_allowed else QMimeData()
+
+
+class _ResultTextEdit(_CopyGuard, QTextEdit):
+    pass
+
+
+class ResultTextBrowser(_CopyGuard, QTextBrowser):
+    pass
+
+
+class ResultPlainTextEdit(_CopyGuard, QPlainTextEdit):
+    pass
 
 
 class OutputPanel(QWidget):
@@ -90,7 +140,7 @@ class OutputPanel(QWidget):
         toolbar.addWidget(self.line_count_label)
         toolbar.addWidget(self._detach_btn)
 
-        self.output_edit = QTextEdit()
+        self.output_edit = _ResultTextEdit()
         from ..typography import configure_text_document
         configure_text_document(self.output_edit)
         from .prefix_highlighter import PrefixHighlighter
@@ -124,6 +174,7 @@ class OutputPanel(QWidget):
     def set_export_allowed(self, allowed: bool) -> None:
         """Guard methods as well as buttons (including detached output)."""
         self._export_allowed = allowed
+        self.output_edit.set_copy_allowed(allowed)
         self.save_button.setEnabled(allowed and self._save_worker is None)
         self.copy_button.setEnabled(allowed)
 
@@ -167,11 +218,13 @@ class OutputPanel(QWidget):
             self.output_edit.setPlainText(clean)
             self._update_line_count(total, label="Lines")
 
-    def set_html(self, html: str) -> None:
+    def set_html(self, html: str, full_text: Optional[str] = None) -> None:
         """Render HTML content (used by some rich reports)."""
         self.output_edit.setHtml(html)
         text = self.output_edit.toPlainText()
-        self._full_text = text
+        self._full_text = text if full_text is None else full_text
+        self.preview_notice.clear()
+        self.preview_notice.hide()
         self._update_line_count()
 
     def append_text(self, text: str) -> None:

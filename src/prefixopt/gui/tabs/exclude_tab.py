@@ -43,7 +43,7 @@ class ExcludeTab(WorkspaceOperationTab, CommentAnnotationMixin):
         """Construct and lay out all child widgets for this tab."""
         desc = QLabel(
             "Subtract one target from a source list. "
-            "Target may be a single prefix or a list."
+            "Target may be one prefix or a clean IP/CIDR/range list with # comments; unrecognized tokens are errors."
         )
         desc.setProperty("role", "description")
         desc.setWordWrap(True)
@@ -207,7 +207,9 @@ class ExcludeTab(WorkspaceOperationTab, CommentAnnotationMixin):
             ipv4_only=self.ipv4_only.isChecked(),
             ipv6_only=self.ipv6_only.isChecked(),
             strict=self.strict.isChecked(),
+            single_target=self.single_target_radio.isChecked(),
         )
+        worker.kwargs["cancelled"] = worker.is_cancelled
         self._connect_result(worker, self._on_exclude_result)
         worker.signals.error.connect(self._on_error)
         self._start_worker(worker, "Excluding...")
