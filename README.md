@@ -11,8 +11,6 @@
 - [Installation](#installation)
 - [Quick Examples](#quick-examples)
 - [Graphical User Interface (GUI)](#graphical-user-interface-gui)
-- [Technical Implementation](#technical-implementation)
-- [Command Reference](#command-reference)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -28,14 +26,14 @@ Whether You are cleaning up firewall rules, preparing scan scopes, auditing infr
 
 ### Key capabilities
 
-- **Optimization** — Removes duplicate and nested prefixes automatically. Example: a `/32` is discarded if it is already covered by a parent `/24`.
-- **Aggregation** — Merges adjacent subnets into a larger supernet whenever the aggregation is mathematically valid.
-- **Filtering** — Removes unwanted address space such as Bogons, Private networks (RFC 1918), Loopbacks, Multicast, and other non-routable ranges.
-- **Subtraction** — Excludes one list from another, automatically splitting larger networks into smaller fragments when needed.
-- **Semantic comparison** — Compares prefix lists by their actual address space rather than by text representation. This makes it possible to detect real changes even when the CIDR notation differs.
-- **Intersection analysis** — Detects exact matches and partial overlaps between two or more sources.
-- **Flexible parsing** — Extracts IPs, CIDRs, and IP ranges (for example, `10.0.0.1 - 10.0.0.50`) from arbitrary text-based sources such as logs, router configs, raw CSV, and JSON.
-- **STDIN / pipe support** — Follows the UNIX philosophy and works well in pipelines. Supported commands: `optimize`, `filter`, `stats`, `check`, `split`, `exclude`.
+- **Optimization** - Removes duplicate and nested prefixes automatically. Example: a `/32` is discarded if it is already covered by a parent `/24`.
+- **Aggregation** - Merges adjacent subnets into a larger supernet whenever the aggregation is mathematically valid.
+- **Filtering** - Removes unwanted address space such as Bogons, Private networks (RFC 1918), Loopbacks, Multicast, and other non-routable ranges.
+- **Subtraction** - Excludes one list from another, automatically splitting larger networks into smaller fragments when needed.
+- **Semantic comparison** - Compares prefix lists by their actual address space rather than by text representation. This makes it possible to detect real changes even when the CIDR notation differs.
+- **Intersection analysis** - Detects exact matches and partial overlaps between two or more sources.
+- **Flexible parsing** - Extracts IPs, CIDRs, and IP ranges (for example, `10.0.0.1 - 10.0.0.50`) from arbitrary text-based sources such as logs, router configs, raw CSV, and JSON.
+- **STDIN / pipe support** - Follows the UNIX philosophy and works well in pipelines. Supported commands: `optimize`, `filter`, `stats`, `check`, `split`, `exclude`.
 
   Example:
   ```bash
