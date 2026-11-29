@@ -10,6 +10,8 @@ from functools import lru_cache
 from ipaddress import IPv4Network, IPv6Network, collapse_addresses, ip_network
 from typing import Iterable, Iterator, Union
 
+from ..ip_utils import network_end
+
 _CATEGORIES = (
     ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'),
     ('127.0.0.0/8', '::1/128'),
@@ -57,7 +59,7 @@ def filter_special(
         if exclude_unspecified and network.prefixlen == 0:
             continue
         rows, ends = blocked[network.version]
-        start, end = int(network.network_address), int(network.broadcast_address)
+        start, end = int(network.network_address), network_end(network)
         index = bisect_left(ends, start)
         if index == len(rows) or rows[index][0] > end:
             yield network

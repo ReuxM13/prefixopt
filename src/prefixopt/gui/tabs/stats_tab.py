@@ -140,7 +140,7 @@ class StatsTab(WorkspaceOperationTab):
             )
             if result.duplicates:
                 metrics.append(
-                    ("Duplicate prefixes", f"{len(result.duplicates):,}")
+                    ("Duplicate prefixes", f"{getattr(result, 'duplicate_count', len(result.duplicates)):,}")
                 )
 
         parts.append("<table>")
@@ -157,7 +157,7 @@ class StatsTab(WorkspaceOperationTab):
         parts.append("</table>")
 
         if show and result.duplicates:
-            parts.append(f"<h3>Duplicate Prefixes ({len(result.duplicates):,})</h3>")
+            parts.append(f"<h3>Duplicate Prefixes ({getattr(result, 'duplicate_count', len(result.duplicates)):,})</h3>")
             parts.append("<table>")
             parts.append(
                 "<tr><th>Prefix</th>"
@@ -171,7 +171,7 @@ class StatsTab(WorkspaceOperationTab):
                     f"</tr>"
                 )
             parts.append("</table>")
-            if len(result.duplicates) > 500:
+            if getattr(result, 'duplicate_count', len(result.duplicates)) > 500:
                 parts.append("<p>Showing the first 500 duplicate prefixes. Copy/Save includes the complete report.</p>")
 
         if not show:
@@ -185,7 +185,7 @@ class StatsTab(WorkspaceOperationTab):
     def _update_state(self, _: Any = None) -> None:
         """Enable/disable the Run button based on current input validity."""
         self.run_button.setEnabled(
-            self.input_panel.get_data_source() is not None
+            self.input_panel.has_data_source()
         )
 
     def _run_stats(self) -> None:

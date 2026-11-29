@@ -11,8 +11,10 @@ it can pass ``assume_sorted=True`` to skip the redundant sort.
 """
 
 from ipaddress import IPv4Network, IPv6Network
+from itertools import islice
 from typing import Iterable, List, Union
 
+from ..ip_utils import is_subnet_of
 from .coverage import check_cancelled
 
 
@@ -53,7 +55,7 @@ def remove_nested(
     last_added = sorted_networks[0]
     optimized.append(last_added)
 
-    for index, current in enumerate(sorted_networks[1:]):
+    for index, current in enumerate(islice(sorted_networks, 1, None)):
         if index % 1024 == 0:
             check_cancelled()
         # A new IP version can never be nested in the previous one.
@@ -63,7 +65,7 @@ def remove_nested(
             continue
 
         # If the current network is inside the last added parent it is redundant.
-        if current.subnet_of(last_added):
+        if is_subnet_of(current, last_added):
             continue
 
         # Otherwise keep it and treat it as the active parent going forward.

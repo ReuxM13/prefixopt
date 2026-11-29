@@ -325,8 +325,9 @@ class IntersectTab(BaseOperationTab):
 
     def _refresh_source(self, panel):
         index = self._source_panels.index(panel)
-        source = panel.get_data_source()
-        self._ready[panel] = source is not None
+        ready = panel.has_data_source()
+        source = panel._selected_file if panel.file_mode_radio.isChecked() else None
+        self._ready[panel] = ready
         panel.set_title(self._source_names.get(panel) or f"Source {index + 1}")
         if isinstance(source, Path):
             name, detail, tooltip = source.name, "File", str(source)
@@ -335,7 +336,7 @@ class IntersectTab(BaseOperationTab):
             lines = panel.text_edit.blockCount()
             detail = (
                 f"Text · {lines:,} {'line' if lines == 1 else 'lines'}"
-                if source
+                if ready
                 else "Text · empty"
             )
             tooltip = f"Source {index + 1}: pasted text"
@@ -491,7 +492,7 @@ class IntersectTab(BaseOperationTab):
             + rows
             + "</table>"
         )
-        self.split_output.set_output_text(format_prefixes(report.prefixes, "list"))
+        self.split_output.set_output_text(getattr(report, "formatted_text", None) or format_prefixes(report.prefixes, "list"))
         self.progress_panel.set_status(f"Done. {report.overlap_count:,} internal overlaps.")
 
     def _cancel_current_worker(self):

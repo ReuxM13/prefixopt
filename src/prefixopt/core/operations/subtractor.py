@@ -8,7 +8,7 @@ from bisect import bisect_left
 from ipaddress import IPv4Network, IPv6Network
 from typing import Iterable, List
 
-from ..ip_utils import IPNet
+from ..ip_utils import IPNet, network_end
 from .coverage import CancelCheck, check_cancelled, normalize_intervals
 
 MAX_OUTPUT_FRAGMENTS = 2_000_000
@@ -49,7 +49,7 @@ def subtract_networks(
         if i % 512 == 0:
             check_cancelled(cancelled)
         version = source.version
-        cursor, end = int(source.network_address), int(source.broadcast_address)
+        cursor, end = int(source.network_address), network_end(source)
         rows = ranges[version]
         index = bisect_left(ends[version], cursor)
         while index < len(rows) and rows[index][0] <= end:

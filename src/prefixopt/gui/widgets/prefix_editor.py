@@ -4,6 +4,7 @@ from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QPlainTextEdit, QWidget
 
 from ..theme import MATRIX
+from .virtual_text import VirtualTextMixin
 
 
 class LineNumbers(QWidget):
@@ -29,9 +30,10 @@ class LineNumbers(QWidget):
         super().mouseMoveEvent(event)
 
 
-class PrefixEditor(QPlainTextEdit):
+class PrefixEditor(VirtualTextMixin, QPlainTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._init_virtual_text()
         self.block_hints = {}
         self.error_blocks = set()
         self.search_match = None
@@ -57,7 +59,7 @@ class PrefixEditor(QPlainTextEdit):
         return 18 + self.fontMetrics().horizontalAdvance('9') * len(str(max(1, self.blockCount())))
 
     def update_gutter_width(self, *args):
-        self.setViewportMargins(self.gutter_width(), 0, 0, 0)
+        self._large_geometry()
 
     def update_gutter(self, rect, dy):
         if dy:
@@ -71,6 +73,7 @@ class PrefixEditor(QPlainTextEdit):
         super().resizeEvent(event)
         rect = self.contentsRect()
         self.gutter.setGeometry(QRect(rect.left(), rect.top(), self.gutter_width(), rect.height()))
+        self._large_geometry()
 
     def paint_line_numbers(self, event):
         painter = QPainter(self.gutter)
@@ -89,7 +92,7 @@ class PrefixEditor(QPlainTextEdit):
                     painter.fillRect(0, top, 3, height, QColor(MATRIX['border_focus']))
                 painter.setPen(QColor(MATRIX['text_muted']))
                 painter.drawText(3, top, self.gutter.width() - 10, self.fontMetrics().height(),
-                                 Qt.AlignRight, str(number + 1))
+                                 Qt.AlignRight, str(number + 1 + (self._page_line if self._buffer is not None else 0)))
                 if number in self.error_blocks:
                     painter.setBrush(QColor(MATRIX['error']))
                     painter.setPen(Qt.NoPen)
@@ -101,6 +104,9 @@ class PrefixEditor(QPlainTextEdit):
         from PySide6.QtGui import QKeySequence
         if event.matches(QKeySequence.Find):
             self.open_search()
+            event.accept()
+            return
+        if self._large_key(event):
             event.accept()
             return
         super().keyPressEvent(event)
@@ -131,6 +137,11 @@ class PrefixEditor(QPlainTextEdit):
             from PySide6.QtGui import QTextCursor
             text = entry.text()
             if not text:
+                return
+            if self._buffer is not None:
+                found = self.find_source(text)
+                line, _ = self.source_location()
+                status.setText('No match' if found < 0 else f'Match at line {line + 1:,}')
                 return
             found = self.document().find(text, self.textCursor())
             if found.isNull():

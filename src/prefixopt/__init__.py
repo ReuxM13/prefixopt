@@ -22,19 +22,6 @@ The central type used everywhere is ``IPNet`` (an alias for
 ``IPv4Network | IPv6Network``), defined in ``core.ip_utils``.
 """
 
-from .api import (
-    add,
-    check,
-    diff,
-    exclude,
-    filter,
-    intersect,
-    load,
-    merge,
-    optimize,
-    split,
-    stats,
-)
 from .core.ip_utils import IPNet
 
 __version__ = "1.5.0"
@@ -53,3 +40,18 @@ __all__ = [
     "check",
     "IPNet",
 ]
+
+
+def __getattr__(name):
+    """Keep GUI startup independent of the optional high-level API imports."""
+    if name in __all__ and name != "IPNet":
+        from . import api
+        for exported in __all__:
+            if exported != "IPNet":
+                globals()[exported] = getattr(api, exported)
+        return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))

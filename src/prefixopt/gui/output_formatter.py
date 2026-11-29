@@ -5,15 +5,17 @@ Kept separate from the services so the formatting can be unit-tested without
 instantiating any Qt widgets.
 """
 
-from typing import List, Optional, Tuple
+from io import StringIO
+from typing import Iterable, Optional, Tuple
 
 from ..core.ip_utils import IPNet
+from ..core.operations.coverage import check_cancelled
 
 
 def format_prefixes(
-    prefixes: List[IPNet],
+    prefixes: Iterable[IPNet],
     fmt: str = "list",
-    commented: Optional[List[Tuple[IPNet, str]]] = None,
+    commented: Optional[Iterable[Tuple[IPNet, str]]] = None,
 ) -> str:
     """Render a list of networks (or network/comment pairs) to plain text.
 
@@ -26,20 +28,31 @@ def format_prefixes(
     Returns:
         The rendered text, always terminated with a trailing newline.
     """
-    if commented is not None:
-        if fmt == "csv":
-            raise ValueError("CSV format is not supported with comments")
-        lines = []
-        for net, comment in commented:
-            if comment:
-                lines.append(f"{net} {comment}")
+    if commented is not None and fmt == "csv":
+        raise ValueError("CSV format is not supported with comments")
+    # join(generator) materializes all individual strings internally. Write
+    # into one growing buffer instead, including for streamed Split output.
+    with StringIO() as stream:
+        first = True
+        source = commented if commented is not None else prefixes
+        separator = "," if fmt == "csv" else "\n"
+        for index, item in enumerate(source):
+            if index % 1024 == 0:
+                check_cancelled()
+            if not first:
+                stream.write(separator)
+            first = False
+            if commented is not None:
+                net, comment = item
+                stream.write(str(net))
+                if comment:
+                    stream.write(" ")
+                    stream.write(comment)
             else:
-                lines.append(str(net))
-        return "\n".join(lines) + "\n"
-
-    if fmt == "csv":
-        return ",".join(str(net) for net in prefixes) + "\n"
-    return "\n".join(str(net) for net in prefixes) + "\n"
+                stream.write(str(item))
+        stream.write("\n")  # also preserves the existing empty-result format
+        check_cancelled()
+        return stream.getvalue()
 
 
 def format_statistics(result):

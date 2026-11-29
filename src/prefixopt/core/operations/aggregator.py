@@ -54,9 +54,12 @@ def aggregate(
 
             # They must be contiguous: left's broadcast immediately precedes
             # right's network address.
-            if int(left.broadcast_address) + 1 != int(right.network_address):
+            size = 1 << (left.max_prefixlen - left.prefixlen)
+            if int(left.network_address) + size != int(right.network_address):
                 break
 
+            if left.prefixlen == 0 or int(left.network_address) % (size * 2):
+                break
             try:
                 supernet = left.supernet(prefixlen_diff=1)
 

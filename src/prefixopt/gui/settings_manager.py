@@ -42,9 +42,10 @@ class SettingsManager:
         """Register a tab so its settings can be saved/loaded by name."""
         self._tabs[name] = widget
 
-    def unregister_tab(self, name: str) -> None:
-        """Remove a previously registered tab."""
-        self._tabs.pop(name, None)
+    def unregister_tab(self, name: str, widget=None) -> None:
+        """Release a registered tab, optionally only for its owning window."""
+        if widget is None or self._tabs.get(name) is widget:
+            self._tabs.pop(name, None)
 
     def save_tab_settings(self, name: str) -> None:
         """Ask a tab to serialise its state, then persist the dict."""

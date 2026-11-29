@@ -5,6 +5,7 @@ chain of at most 129 entries. Multiplicity is counted, not expanded into pairs.
 """
 from collections import Counter
 
+from ..ip_utils import network_end
 from .coverage import ComparisonCancelled
 
 
@@ -34,7 +35,7 @@ def summarize_self_overlaps(networks, preview_limit=500, cancelled=None):
         if index % 256 == 0 and cancelled and cancelled():
             raise ComparisonCancelled()
         while stack and (stack[-1].version != net.version or
-                         int(stack[-1].broadcast_address) < int(net.network_address)):
+                         network_end(stack[-1]) < int(net.network_address)):
             stack.pop()
         count = counts[net]
         if count > 1:

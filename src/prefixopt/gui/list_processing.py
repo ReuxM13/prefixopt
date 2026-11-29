@@ -31,12 +31,16 @@ def run_list_operation(
     target_v4: int = 24,
     target_v6: int = 64,
     cancelled: Optional[Callable[[], bool]] = None,
+    text_only: bool = False,
 ) -> OptimizeResult:
     """Run Optimize, Split or Optimize → Split using separate family masks.
 
     Already smaller/equal networks pass through unchanged: splitting never
     adds addresses. Limits include duplicate occurrences, not only unique nets.
     The optimize-only branch intentionally retains the v6 service semantics.
+    text_only is the GUI path: retain the complete text/counts, but not a
+    second expanded list of network objects. Structured results remain the
+    default for programmatic callers.
     """
     def checkpoint():
         if cancelled is not None and cancelled():
@@ -64,10 +68,12 @@ def run_list_operation(
         )
         checkpoint()
         if operation == "optimize":
+            if text_only:
+                result.prefixes.clear()
+                result.commented_prefixes.clear()
             return result
         # Keep objects, not a reparse of formatted text. Annotate only once.
-        rows = (result.commented_prefixes if result.keep_comments else
-                [(net, "") for net in result.prefixes])
+        rows = result.commented_prefixes if result.keep_comments else result.prefixes
         input_count = result.input_count
         commented_output = result.keep_comments
         result.formatted_text = ""  # release the intermediate formatted output
@@ -85,11 +91,14 @@ def run_list_operation(
             inherited = comment if keep_comments or keep_existing_comments else ""
             if append_comment:
                 inherited = apply_append_comment(inherited, append_comment, keep_existing_comments)
-            rows.append((net, inherited))
+            rows.append((net, inherited) if commented_output else net)
 
+    # Unannotated rows are networks, not (network, empty-string) tuples.
+    # Preflight every occurrence before generating any output.
     total = 0
-    for net, _ in rows:
+    for row in rows:
         checkpoint()
+        net = row[0] if commented_output else row
         target = target_v4 if net.version == 4 else target_v6
         total += 1 << max(0, target - net.prefixlen)
         if total > MAX_SPLIT_OUTPUT:
@@ -98,21 +107,37 @@ def run_list_operation(
                 "Use a shorter target length or a smaller input. No partial result was produced."
             )
 
-    expanded = []
-    for net, comment in rows:
+    def expanded_rows():
+        count = 0
+        for row in rows:
+            checkpoint()
+            net, comment = row if commented_output else (row, "")
+            target = target_v4 if net.version == 4 else target_v6
+            if net.prefixlen < target:
+                # ipaddress.subnets touches cached broadcast/hostmask objects
+                # on every retained parent. Integer steps need neither cache.
+                start = int(net.network_address)
+                size = 1 << (net.max_prefixlen - net.prefixlen)
+                step = 1 << (net.max_prefixlen - target)
+                cls = type(net)
+                children = (cls((address, target)) for address in range(start, start + size, step))
+            else:
+                children = (net,)
+            for child in children:
+                if count % 1024 == 0:
+                    checkpoint()
+                count += 1
+                yield (child, comment) if commented_output else child
         checkpoint()
-        target = target_v4 if net.version == 4 else target_v6
-        children = net.subnets(new_prefix=target) if net.prefixlen < target else (net,)
-        for child in children:
-            if len(expanded) % 1024 == 0:
-                checkpoint()
-            expanded.append((child, comment))
-    checkpoint()
-    prefixes = [] if commented_output else [net for net, _ in expanded]
-    text = format_prefixes(prefixes, fmt, commented=expanded if commented_output else None)
+
+    # The GUI needs the full text and counts, not a second complete result
+    # made of IPNetwork objects. Structured callers retain the old default.
+    output = expanded_rows() if text_only else list(expanded_rows())
+    text = format_prefixes([], fmt, commented=output) if commented_output else format_prefixes(output, fmt)
     checkpoint()
     return OptimizeResult(
-        prefixes=prefixes, commented_prefixes=expanded if commented_output else [],
+        prefixes=output if not text_only and not commented_output else [],
+        commented_prefixes=output if not text_only and commented_output else [],
         keep_comments=commented_output, input_count=input_count,
         output_count=total, formatted_text=text,
     )

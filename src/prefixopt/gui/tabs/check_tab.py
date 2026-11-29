@@ -111,7 +111,7 @@ class CheckTab(WorkspaceOperationTab):
         parts.append(
             f"<p>Found in "
             f'<b style="color: {color_found};">'
-            f"{len(result.containing_networks)}</b> network(s):</p>"
+            f"{getattr(result, 'containing_count', len(result.containing_networks))}</b> network(s):</p>"
         )
 
         parts.append("<ul style='margin: 4px 0;'>")
@@ -120,7 +120,7 @@ class CheckTab(WorkspaceOperationTab):
                 f'<li style="color: {color_net};">{net}</li>'
             )
         parts.append("</ul>")
-        if len(result.containing_networks) > 500:
+        if getattr(result, 'containing_count', len(result.containing_networks)) > 500:
             parts.append("<p>Showing the first 500 containing networks. Copy/Save exports the full output.</p>")
 
         parts.append("</body></html>")
@@ -145,7 +145,7 @@ class CheckTab(WorkspaceOperationTab):
         """Enable/disable the Run button based on current input validity."""
         self.run_button.setEnabled(
             self.target_input.get_value() is not None
-            and self.source_input.get_data_source() is not None
+            and self.source_input.has_data_source()
         )
 
     def _run_check(self) -> None:
@@ -174,7 +174,7 @@ class CheckTab(WorkspaceOperationTab):
             )
             self.split_output.set_output_text(result.formatted_text)
             self.progress_panel.set_status(
-                f"Found in {len(result.containing_networks)} network(s)"
+                f"Found in {getattr(result, 'containing_count', len(result.containing_networks))} network(s)"
             )
         else:
             self.split_output.set_report_html(

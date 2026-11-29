@@ -11,7 +11,7 @@ from heapq import merge
 from itertools import groupby
 from typing import Callable, Iterable, Iterator, List, Optional, Tuple
 
-from ..ip_utils import IPNet
+from ..ip_utils import IPNet, network_end
 
 Interval = Tuple[int, int, int]  # version, inclusive start, inclusive end
 Segment = Tuple[int, int, int, int]  # version, start, end, source bitmask
@@ -63,7 +63,7 @@ def normalize_intervals(
             (
                 network.version,
                 int(network.network_address),
-                int(network.broadcast_address),
+                network_end(network),
             )
         )
     check_cancelled(cancelled)

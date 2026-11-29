@@ -34,7 +34,7 @@ test = ["pytest>=7.0", "pytest-qt>=4.2"]
 "Bug Tracker" = "https://github.com/ReuxM13/prefixopt/issues"
 
 [project.scripts]
-prefixopt = "prefixopt.main:app"
+prefixopt = "prefixopt.launcher:main"
 
 [project.gui-scripts]
 prefixopt-gui = "prefixopt.gui.app:run_gui"

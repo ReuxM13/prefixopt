@@ -51,6 +51,8 @@ class MergeAudit:
 
     @property
     def duplicate_counts(self):
+        if isinstance(self.duplicates, PackedDuplicates):
+            return self.duplicates.reason_counts.copy()
         counts = {"Within OLD": 0, "Within NEW": 0, "Between sources": 0}
         for duplicate in self.duplicates:
             counts[duplicate.reason] += 1
@@ -244,3 +246,42 @@ def export_merge_audit(audit, destination, kind="lines", cancelled=None):
     finally:
         if stage_path is not None:
             stage_path.unlink(missing_ok=True)
+
+
+class PackedDuplicates:
+    """Read-only, RAM-only GUI rows without a resident Python object graph.
+
+    Created only at the worker/GUI boundary; public service results stay lists.
+    Full rows are decoded on access for the table and streaming audit exports.
+    """
+    def __init__(self, rows):
+        import pickle
+        from array import array
+
+        from ..core.operations.coverage import check_cancelled
+        self.offsets = array('Q', [0])
+        self.reason_counts = {"Within OLD": 0, "Within NEW": 0, "Between sources": 0}
+        with io.BytesIO() as stream:
+            for index, row in enumerate(rows):
+                if index % 512 == 0:
+                    check_cancelled()
+                pickle.dump(row, stream, protocol=5)
+                self.offsets.append(stream.tell())
+                self.reason_counts[row.reason] += 1
+            self.data = stream.getvalue()
+
+    def __len__(self):
+        return len(self.offsets) - 1
+
+    def __getitem__(self, index):
+        import pickle
+        if isinstance(index, slice):
+            return [self[i] for i in range(*index.indices(len(self)))]
+        if index < 0:
+            index += len(self)
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        return pickle.loads(self.data[self.offsets[index]:self.offsets[index + 1]])
+
+    def __eq__(self, other):
+        return len(self) == len(other) and all(a == b for a, b in zip(self, other))

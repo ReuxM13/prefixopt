@@ -148,8 +148,8 @@ class MergeTab(WorkspaceOperationTab, CommentAnnotationMixin):
     def _update_run_state(self, _: Any = None) -> None:
         """Enable/disable the Run button based on current input validity."""
         self.run_button.setEnabled(
-            self.input_a.get_data_source() is not None
-            and self.input_b.get_data_source() is not None
+            self.input_a.has_data_source()
+            and self.input_b.has_data_source()
         )
 
     def _run_merge(self) -> None:

@@ -163,11 +163,11 @@ class ExcludeTab(WorkspaceOperationTab, CommentAnnotationMixin):
 
     def _update_state(self, _: Any = None) -> None:
         """Enable/disable the Run button based on current input validity."""
-        source_ok = self.source_input.get_data_source() is not None
+        source_ok = self.source_input.has_data_source()
         if self.single_target_radio.isChecked():
             target_ok = self.single_target_widget.get_value() is not None
         else:
-            target_ok = self.multi_target_widget.get_data_source() is not None
+            target_ok = self.multi_target_widget.has_data_source()
         self.run_button.setEnabled(source_ok and target_ok)
 
     def _run_exclude(self) -> None:

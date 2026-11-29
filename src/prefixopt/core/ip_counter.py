@@ -38,7 +38,7 @@ def count_unique_ips(
     total_ips = 0
     for network in aggregated_prefixes:
         # num_addresses is the size of the CIDR (2^(32-prefixlen) for IPv4).
-        total_ips += int(network.num_addresses)
+        total_ips += 1 << (network.max_prefixlen - network.prefixlen)
 
     return total_ips
 
@@ -54,7 +54,7 @@ def count_total_ips_in_prefixes(
     """
     total_ips = 0
     for network in prefixes:
-        total_ips += int(network.num_addresses)
+        total_ips += 1 << (network.max_prefixlen - network.prefixlen)
     return total_ips
 
 
@@ -84,7 +84,9 @@ def get_prefix_statistics(
     optimized_prefixes = aggregate(clean_prefixes)
     optimized_count = len(optimized_prefixes)
 
-    unique_ips = count_unique_ips(prefixes)
+    # Reuse the representation already computed above, rather than sorting,
+    # removing nesting and aggregating the entire input a second time.
+    unique_ips = count_total_ips_in_prefixes(optimized_prefixes)
 
     compression_ratio = 0.0
     if original_count > 0:

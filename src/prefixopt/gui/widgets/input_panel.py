@@ -151,6 +151,10 @@ class InputPanel(QWidget):
         mode_layout.addWidget(self.file_mode_radio)
         mode_layout.addWidget(self.text_mode_radio)
         mode_layout.addStretch()
+        self.reset_button = QPushButton("Reset source")
+        self.reset_button.setToolTip("Clear the source and release its complete Undo/Redo history")
+        self.reset_button.clicked.connect(self.clear)
+        mode_layout.addWidget(self.reset_button)
 
         # QStackedWidget shows either the file page or the text page.
         self.stack = QStackedWidget()
@@ -192,7 +196,9 @@ class InputPanel(QWidget):
         self.text_edit.setPlaceholderText(self._text_placeholder)
         self.text_edit.setToolTip(
             "Paste IP/CIDR lists, ranges, CSV fields, log endpoints or URLs with literal IP hosts. "
-            "# comments and URL paths are not routes. Invalid masks are not guessed."
+            "# comments and URL paths are not routes. Invalid masks are not guessed.\n"
+            "Large sources use RAM-only editing. Older Undo history is limited to 16 MiB; "
+            "the latest edit is always retained. Reset source clears all Undo/Redo history."
         )
         # Any keystroke counts as a source change.
         self.text_edit.textChanged.connect(self.source_changed.emit)
@@ -223,7 +229,9 @@ class InputPanel(QWidget):
     def _update_cursor_hint(self):
         cursor = self.text_edit.textCursor()
         hint = self.text_edit.block_hints.get(cursor.blockNumber(), "")
-        self.cursor_hint.setText(f"Ln {cursor.blockNumber() + 1:,} · Col {cursor.positionInBlock() + 1:,}" +
+        line, column = self.text_edit.source_location()
+        mode = " · RAM buffer · Undo ≤16 MiB; Reset releases history" if self.text_edit._buffer is not None else ""
+        self.cursor_hint.setText(f"Ln {line + 1:,} · Col {column + 1:,}" + mode +
                                  (" · " + hint if hint else ""))
 
     def _update_mode(self) -> None:
@@ -267,6 +275,12 @@ class InputPanel(QWidget):
         self.file_path_edit.setText(str(path))
         SettingsManager.instance().add_recent_file(str(path))
         self.source_changed.emit()
+
+    def has_data_source(self) -> bool:
+        """Cheap readiness check; never copy a full source to update controls."""
+        if self.file_mode_radio.isChecked():
+            return self._selected_file is not None
+        return self.text_edit.has_source_text()
 
     def get_data_source(self) -> InputSource:
         """Return the current source for use by the service layer.

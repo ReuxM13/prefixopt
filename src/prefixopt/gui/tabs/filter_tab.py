@@ -129,7 +129,7 @@ class FilterTab(WorkspaceOperationTab, CommentAnnotationMixin):
     def _update_state(self, _: Any = None) -> None:
         """Enable/disable the Run button based on current input validity."""
         self.run_button.setEnabled(
-            self.input_panel.get_data_source() is not None
+            self.input_panel.has_data_source()
         )
 
     def _update_comment_options(self, _: Any = None) -> None:

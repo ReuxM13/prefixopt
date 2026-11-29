@@ -81,11 +81,20 @@ def normalize_prefix(s: str, strict: bool = False) -> IPNet:
         return ipaddress.IPv6Network(f"{ip}/128", strict=False)
 
 
+def network_end(network: IPNet) -> int:
+    """Inclusive integer bound without populating ipaddress's cached objects.
+
+    broadcast_address/hostmask are cached per network by the standard library;
+    touching them in a scan can more than double a large input's live footprint.
+    """
+    return int(network.network_address) + (1 << (network.max_prefixlen - network.prefixlen)) - 1
+
+
 def is_subnet_of(a: IPNet, b: IPNet) -> bool:
     """Return ``True`` if network ``a`` is contained within network ``b``.
 
-    Thin safety wrapper around :meth:`IPv4Network.subnet_of` that also guards
-    against comparing IPv4 with IPv6 (which would otherwise raise ``TypeError``).
+    Integer CIDR comparison, without cached broadcast/hostmask objects.
+    Different address families cannot contain each other.
 
     Args:
         a: Candidate inner network.
@@ -98,9 +107,9 @@ def is_subnet_of(a: IPNet, b: IPNet) -> bool:
     if a.version != b.version:
         return False
 
-    if isinstance(a, IPv4Network) and isinstance(b, IPv4Network):
-        return a.subnet_of(b)
-    if isinstance(a, IPv6Network) and isinstance(b, IPv6Network):
-        return a.subnet_of(b)
-
-    return False
+    if not ((isinstance(a, IPv4Network) and isinstance(b, IPv4Network)) or
+            (isinstance(a, IPv6Network) and isinstance(b, IPv6Network))):
+        return False
+    return (a.prefixlen >= b.prefixlen and
+            int(a.network_address) >> (b.max_prefixlen - b.prefixlen) ==
+            int(b.network_address) >> (b.max_prefixlen - b.prefixlen))

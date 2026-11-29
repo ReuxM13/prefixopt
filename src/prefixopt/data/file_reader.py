@@ -15,6 +15,8 @@ out-of-memory crash). All readers are generators so callers can process data
 lazily.
 """
 
+from __future__ import annotations
+
 import contextlib
 import ipaddress
 import re
@@ -22,6 +24,7 @@ import sys
 from ipaddress import IPv4Network, IPv6Network
 from pathlib import Path
 from typing import (
+    TYPE_CHECKING,
     BinaryIO,
     Generator,
     Iterator,
@@ -31,14 +34,9 @@ from typing import (
     Union,
 )
 
-from rich.progress import (
-    BarColumn,
-    Progress,
-    TaskID,
-    TaskProgressColumn,
-    TextColumn,
-    TimeRemainingColumn,
-)
+if TYPE_CHECKING:
+    from rich.progress import Progress, TaskID
+
 
 from ..core.operations.coverage import check_cancelled
 from .text_tokens import iter_plain_tokens, special_candidates
@@ -435,6 +433,13 @@ def read_networks(
     # corrupts piped/redirected stdout. So only construct Progress when it will
     # actually be shown (interactive TTY and a file large enough to warrant it).
     if should_show:
+        from rich.progress import (
+            BarColumn,
+            Progress,
+            TaskProgressColumn,
+            TextColumn,
+            TimeRemainingColumn,
+        )
         progress_cm = Progress(
             TextColumn("[progress.description]{task.description}"),
             BarColumn(),

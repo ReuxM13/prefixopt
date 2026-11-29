@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QStackedWidget,
     QTextBrowser,
     QTextEdit,
     QVBoxLayout,
@@ -161,16 +162,18 @@ class OutputPanel(QWidget):
         toolbar.addWidget(self.line_count_label)
         toolbar.addWidget(self._detach_btn)
 
-        self.output_edit = _ResultTextEdit()
-        from ..typography import configure_text_document
-        configure_text_document(self.output_edit)
-        from .prefix_highlighter import PrefixHighlighter
-        self._prefix_highlighter = PrefixHighlighter(self.output_edit)
-        self.output_edit.setReadOnly(True)
+        # Plain lists use Qt's lighter plain-text layout. The rich editor is
+        # created only by set_html (Stats); it is never needed by Split.
+        self._editor_stack = QStackedWidget()
+        self._plain_edit = self._make_editor(rich=False)
+        self._rich_edit = None
+        self.output_edit = self._plain_edit
+        self._editor_stack.addWidget(self.output_edit)
+        self._prefix_highlighter = self.output_edit.syntax_decorator
         self.output_edit.setPlaceholderText(_PLACEHOLDER)
 
         group_layout.addLayout(toolbar)
-        group_layout.addWidget(self.output_edit)
+        group_layout.addWidget(self._editor_stack)
         self.preview_notice = QLabel()
         self.preview_notice.setWordWrap(True)
         self.preview_notice.setProperty("role", "description")
@@ -182,6 +185,29 @@ class OutputPanel(QWidget):
             self, self._detach_btn
         )
         self._update_line_count(0)
+
+    def _make_editor(self, rich):
+        editor = _ResultTextEdit() if rich else ResultPlainTextEdit()
+        from ..typography import configure_text_document
+        from .prefix_highlighter import PrefixHighlighter
+        configure_text_document(editor)
+        PrefixHighlighter(editor)
+        editor.setReadOnly(True)
+        editor.setUndoRedoEnabled(False)
+        editor.set_copy_allowed(self._export_allowed)
+        return editor
+
+    def _select_editor(self, rich=False):
+        if rich and self._rich_edit is None:
+            self._rich_edit = self._make_editor(rich=True)
+            self._editor_stack.addWidget(self._rich_edit)
+        editor = self._rich_edit if rich else self._plain_edit
+        if editor is not self.output_edit:
+            self.output_edit.clear()
+            self.output_edit.setExtraSelections([])
+            self.output_edit = editor
+            self._prefix_highlighter = editor.syntax_decorator
+            self._editor_stack.setCurrentWidget(editor)
 
     def set_compact(self, compact: bool = True) -> None:
         """Compact action labels, preserving full-result export and Pop out."""
@@ -195,12 +221,15 @@ class OutputPanel(QWidget):
     def set_export_allowed(self, allowed: bool) -> None:
         """Guard methods as well as buttons (including detached output)."""
         self._export_allowed = allowed
-        self.output_edit.set_copy_allowed(allowed)
+        for editor in (self._plain_edit, self._rich_edit):
+            if editor is not None:
+                editor.set_copy_allowed(allowed)
         self.save_button.setEnabled(allowed and self._save_worker is None)
         self.copy_button.setEnabled(allowed)
 
     def set_text(self, text: str, preserve_markup: bool = False) -> None:
         """Set the displayed result, paging when there are too many lines or items."""
+        self._select_editor()
         clean = text if preserve_markup else strip_rich_tags(text)
         self._full_text = clean
 
@@ -235,9 +264,9 @@ class OutputPanel(QWidget):
 
     def set_html(self, html: str, full_text: Optional[str] = None) -> None:
         """Render HTML content (used by some rich reports)."""
+        self._select_editor(rich=True)
         self.output_edit.setHtml(html)
-        text = self.output_edit.toPlainText()
-        self._full_text = text if full_text is None else full_text
+        self._full_text = self.output_edit.toPlainText() if full_text is None else full_text
         self.preview_notice.clear()
         self.preview_notice.hide()
         self._update_line_count()
@@ -256,7 +285,10 @@ class OutputPanel(QWidget):
     def clear(self) -> None:
         """Empty the output."""
         self._full_text = ""
-        self.output_edit.clear()
+        for editor in (self._plain_edit, self._rich_edit):
+            if editor is not None:
+                editor.clear()
+                editor.setExtraSelections([])
         self.preview_notice.clear()
         self.preview_notice.hide()
         self._update_line_count(0)

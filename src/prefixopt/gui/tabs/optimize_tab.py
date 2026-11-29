@@ -281,7 +281,7 @@ class OptimizeTab(WorkspaceOperationTab, CommentAnnotationMixin):
 
     def _update_optimize_state(self, _: Any = None) -> None:
         self.optimize_run_button.setEnabled(
-            self.optimize_input.get_data_source() is not None
+            self.optimize_input.has_data_source()
         )
 
     def _update_optimize_format_state(self, _: Any = None) -> None:
@@ -350,7 +350,7 @@ class OptimizeTab(WorkspaceOperationTab, CommentAnnotationMixin):
 
     def _update_add_state(self, _: Any = None) -> None:
         self.add_run_button.setEnabled(
-            self.add_input.get_data_source() is not None
+            self.add_input.has_data_source()
             and self.add_prefix_widget.get_value() is not None
         )
 
@@ -399,6 +399,7 @@ class OptimizeTab(WorkspaceOperationTab, CommentAnnotationMixin):
             operation=self.list_operation.currentData(),
             target_v4=self.split_ipv4.value(),
             target_v6=self.split_ipv6.value(),
+            text_only=True,
         )
         worker.kwargs["cancelled"] = worker.is_cancelled
         self._connect_result(worker, self._render_result)

@@ -38,7 +38,11 @@ class ComparisonThread(QThread):
             return
         try:
             with cancellation_scope(self.is_cancelled):
-                value = self.fn(*self.args, **self.kwargs)
+                from .isolated_task import can_isolate, execute
+                if can_isolate(self.fn):
+                    value = execute(self.fn, self.args, self.kwargs, self.is_cancelled, self.status.emit)
+                else:
+                    value = self.fn(*self.args, **self.kwargs)
             if self.is_cancelled():
                 store = getattr(value, "store", None)
                 if store is not None:
