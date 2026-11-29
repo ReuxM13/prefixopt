@@ -46,6 +46,8 @@ class ProgressPanel(QWidget):
         self.state_label.setAccessibleName("Operation state")
         self.state_label.setProperty("operationState", "Ready")
         self.status_label = QLabel("Ready")
+        self.status_label.setWordWrap(True)
+        self.status_label.setMinimumWidth(0)
         # 0..0 range = indeterminate/busy mode.
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 0)

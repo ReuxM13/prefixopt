@@ -14,6 +14,8 @@ on adjacent networks being neighbours in the sequence.
 from ipaddress import IPv4Network, IPv6Network
 from typing import Iterable, List, Union
 
+from .coverage import check_cancelled
+
 
 def sort_networks(
     networks: Iterable[Union[IPv4Network, IPv6Network]],
@@ -22,13 +24,21 @@ def sort_networks(
 
     The input iterable is not modified.
     """
+    count = 0
+
     def sort_key(net: Union[IPv4Network, IPv6Network]):
         # Casting network_address to int enables numeric comparison.
         """Sort key."""
+        nonlocal count
+        if count % 1024 == 0:
+            check_cancelled()
+        count += 1
         return (
             net.version,
             int(net.network_address),
             net.prefixlen,
         )
 
-    return sorted(networks, key=sort_key)
+    result = sorted(networks, key=sort_key)
+    check_cancelled()
+    return result

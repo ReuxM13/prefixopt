@@ -5,6 +5,8 @@ their union into maximal ranges with the same source-presence bitmask.
 No individual addresses, source pairs or output CIDRs are enumerated.
 """
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from heapq import merge
 from itertools import groupby
 from typing import Callable, Iterable, Iterator, List, Optional, Tuple
@@ -20,8 +22,31 @@ class ComparisonCancelled(Exception):
     """Cooperative cancellation, not a calculation failure."""
 
 
-def check_cancelled(cancelled: CancelCheck) -> None:
-    if cancelled is not None and cancelled():
+_cancel_context = ContextVar("prefixopt_cancelled", default=None)
+
+
+@contextmanager
+def cancellation_scope(cancelled: CancelCheck):
+    """Task-local cancellation, inherited by readers even while skipping junk.
+
+    ContextVar isolates simultaneous GUI tasks. Reset in finally prevents a
+    cancelled worker from poisoning later synchronous or nested operations.
+    """
+    if cancelled is None:
+        yield
+        return
+    token = _cancel_context.set(cancelled)
+    try:
+        check_cancelled(cancelled)
+        yield
+    finally:
+        _cancel_context.reset(token)
+
+
+def check_cancelled(cancelled: CancelCheck = None) -> None:
+    inherited = _cancel_context.get()
+    if ((cancelled is not None and cancelled())
+            or (inherited is not None and inherited is not cancelled and inherited())):
         raise ComparisonCancelled("Comparison cancelled")
 
 

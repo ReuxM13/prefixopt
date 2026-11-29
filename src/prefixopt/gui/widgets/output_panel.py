@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
     QGroupBox,
-    QHBoxLayout,
     QLabel,
     QMessageBox,
     QPlainTextEdit,
@@ -28,11 +27,34 @@ from PySide6.QtWidgets import (
 )
 
 from .detachable_manager import DetachableWidgetManager
+from .flow_layout import FlowLayout
 
 # Maximum number of lines rendered in the widget. The full text is still
 # available via get_text()/Save.
 _PAGE_SIZE = 10_000
 _PLACEHOLDER = "Results will appear here after running the operation."
+
+
+_LINE_BREAK = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+_COMMA = re.compile(",")
+
+
+def _line_count(text):
+    if not text:
+        return 0
+    count = 0
+    end = 0
+    for match in _LINE_BREAK.finditer(text):
+        count += 1
+        end = match.end()
+    return count + (end < len(text))
+
+
+def _nth_separator(text, pattern, number):
+    for index, match in enumerate(pattern.finditer(text), 1):
+        if index == number:
+            return match.start()
+    return len(text)
 
 
 def strip_rich_tags(text: str) -> str:
@@ -114,13 +136,13 @@ class OutputPanel(QWidget):
         group = QGroupBox(self._title)
         group_layout = QVBoxLayout(group)
 
-        toolbar = QHBoxLayout()
+        toolbar = FlowLayout()
 
         self.save_button = QPushButton("💾 Save...")
         self.cancel_save_button = QPushButton("Cancel save")
         self.cancel_save_button.hide()
         self.cancel_save_button.clicked.connect(self._cancel_save)
-        self.copy_button = QPushButton("📋 Copy")
+        self.copy_button = QPushButton("📋 Copy all")
         self.clear_button = QPushButton("🗑 Clear")
         # Clear is secondary, not a permanent red competitor to Run.
         self.line_count_label = QLabel("Lines: 0")
@@ -136,7 +158,6 @@ class OutputPanel(QWidget):
         toolbar.addWidget(self.cancel_save_button)
         toolbar.addWidget(self.copy_button)
         toolbar.addWidget(self.clear_button)
-        toolbar.addStretch()
         toolbar.addWidget(self.line_count_label)
         toolbar.addWidget(self._detach_btn)
 
@@ -165,11 +186,11 @@ class OutputPanel(QWidget):
     def set_compact(self, compact: bool = True) -> None:
         """Compact action labels, preserving full-result export and Pop out."""
         if compact:
-            self.save_button.setText("Save…")
-            self.copy_button.setText("Copy")
+            self.save_button.setText("Save all…")
+            self.copy_button.setText("Copy all")
             self.clear_button.setText("Clear")
-            self.save_button.setToolTip("Save the full result, not just the preview")
-            self.copy_button.setToolTip("Copy the full result, not just the preview")
+            self.save_button.setToolTip("Save ALL output, not just the preview")
+            self.copy_button.setToolTip("Copy ALL output exactly, not just the preview (Ctrl+Shift+C)")
 
     def set_export_allowed(self, allowed: bool) -> None:
         """Guard methods as well as buttons (including detached output)."""
@@ -185,31 +206,25 @@ class OutputPanel(QWidget):
 
         self.preview_notice.clear()
         self.preview_notice.hide()
-        lines = clean.splitlines()
-        total = len(lines)
-
+        total = _line_count(clean)
         if total > _PAGE_SIZE:
-            # Show only the first page in the widget to stay responsive.
-            preview = "\n".join(lines[:_PAGE_SIZE])
-            notice = (
-                f"\n\n--- Showing {_PAGE_SIZE:,} of {total:,} lines. "
-                'Use "Save..." to export the full result. ---'
+            cut = _nth_separator(clean, _LINE_BREAK, _PAGE_SIZE)
+            self.output_edit.setPlainText(clean[:cut])
+            self.preview_notice.setText(
+                f"Showing {_PAGE_SIZE:,} of {total:,} lines. "
+                "Copy all and Save all include the COMPLETE result."
             )
-            self.output_edit.setPlainText(preview)
-            self.preview_notice.setText(notice.strip())
             self.preview_notice.show()
             self._update_line_count(total, label="Lines")
         elif total <= 1 and "," in clean:
-            items = clean.strip().split(",")
-            total_items = len(items)
+            total_items = clean.count(",") + 1
             if total_items > _PAGE_SIZE:
-                preview = ",".join(items[:_PAGE_SIZE])
-                notice = (
-                    f"\n\n--- Showing {_PAGE_SIZE:,} of {total_items:,} items. "
-                    'Use "Save..." to export the full result. ---'
+                cut = _nth_separator(clean, _COMMA, _PAGE_SIZE)
+                self.output_edit.setPlainText(clean[:cut])
+                self.preview_notice.setText(
+                    f"Showing {_PAGE_SIZE:,} of {total_items:,} items. "
+                    "Copy all and Save all include the COMPLETE result."
                 )
-                self.output_edit.setPlainText(preview)
-                self.preview_notice.setText(notice.strip())
                 self.preview_notice.show()
             else:
                 self.output_edit.setPlainText(clean)
@@ -253,10 +268,10 @@ class OutputPanel(QWidget):
         if total is None:
             text = self._full_text
             if text and "\n" not in text and "," in text:
-                total = len(text.strip().split(","))
+                total = text.count(",") + 1
                 label = "Items"
             else:
-                total = len(text.splitlines()) if text else 0
+                total = _line_count(text)
         self.line_count_label.setText(f"{label}: {total:,}")
 
     def _copy_to_clipboard(self) -> None:
@@ -302,7 +317,7 @@ class OutputPanel(QWidget):
     def _save_finished(self):
         worker = self._save_worker
         self._save_worker = None
-        self.save_button.setText("Save…")
+        self.save_button.setText("Save all…")
         self.cancel_save_button.hide()
         self.save_button.setEnabled(self._export_allowed)
         if worker is not None:

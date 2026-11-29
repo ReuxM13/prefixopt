@@ -307,6 +307,7 @@ class IntersectTab(BaseOperationTab):
             file_label="Source file",
             text_placeholder="Paste prefixes here…",
         )
+        panel.set_compact(True)
         panel.set_detachable(False)
         tab_ref, panel_ref = weakref.ref(self), weakref.ref(panel)
 

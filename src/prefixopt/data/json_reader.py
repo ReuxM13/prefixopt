@@ -18,7 +18,10 @@ def iter_json_prefix_values(stream, name='input.json', key='prefixes'):
     depth = 0
     count = 0
     try:
-        for event, value in ijson.basic_parse(stream):
+        from ..core.operations.coverage import check_cancelled
+        for index, (event, value) in enumerate(ijson.basic_parse(stream)):
+            if index % 128 == 0:
+                check_cancelled()
             if depth == 0:
                 if event != 'start_map':
                     raise ValueError(f"JSON root in {name} must be an object")

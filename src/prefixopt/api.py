@@ -29,6 +29,7 @@ from .data.file_reader import (
     read_networks,
     read_prefixes_with_comments,
 )
+from .data.source_paths import source_path
 
 # A source accepted by the API can be a path, raw text, or an iterable of
 # strings/IPNet objects.
@@ -48,23 +49,12 @@ def load(source: InputSource) -> Iterator[IPNet]:
     Raises:
         ValueError: for unsupported input types.
     """
-    if isinstance(source, Path):
-        yield from read_networks(source, show_progress=False)
+    path = source_path(source)
+    if path is not None:
+        yield from read_networks(path, show_progress=False)
         return
 
     if isinstance(source, str):
-        # Resolve the path first; never catch an error while actually reading
-        # an existing file and reinterpret its name as raw prefix data.
-        is_file = False
-        if len(source) < 255:
-            try:
-                is_file = Path(source).is_file()
-            except OSError:
-                pass
-        if is_file:
-            yield from read_networks(Path(source), show_progress=False)
-            return
-
         import io
 
         from .data.file_reader import read_stream
@@ -95,19 +85,8 @@ def _optimize_with_comments(source: InputSource) -> List[Tuple[IPNet, str]]:
 
     # Detect whether the source is a real file so we can stream comments from
     # disk; non-file sources fall back to load().
-    is_file = False
-    if isinstance(source, Path):
-        is_file = True
-    elif isinstance(source, str):
-        try:
-            p = Path(source)
-            if len(source) < 255 and p.exists():
-                is_file = True
-        except OSError:
-            pass
-
-    if is_file:
-        path_ref = Path(str(source))
+    path_ref = source_path(source)
+    if path_ref is not None:
         data_iter = read_prefixes_with_comments(path_ref)
     else:
         import io
@@ -331,13 +310,9 @@ def exclude(source: InputSource, target: InputSource) -> List[IPNet]:
     """Subtract networks in ``target`` from ``source`` (hole punching)."""
     src_iter = load(source)
     from .data.exclusion_reader import read_exclusions
-    if isinstance(target, str):
-        try:
-            path = Path(target)
-            if len(target) < 255 and path.is_file():
-                target = path
-        except OSError:
-            pass
+    path = source_path(target)
+    if path is not None:
+        target = path
     dst_iter = read_exclusions(target)
 
     raw_result = subtract_networks(src_iter, dst_iter)

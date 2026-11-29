@@ -196,6 +196,10 @@ class InputPanel(QWidget):
         from .prefix_highlighter import PrefixHighlighter
         self._prefix_highlighter = PrefixHighlighter(self.text_edit)
         self.text_edit.setPlaceholderText(self._text_placeholder)
+        self.text_edit.setToolTip(
+            "Paste IP/CIDR lists, ranges, CSV fields, log endpoints or URLs with literal IP hosts. "
+            "# comments and URL paths are not routes. Invalid masks are not guessed."
+        )
         # Any keystroke counts as a source change.
         self.text_edit.textChanged.connect(self.source_changed.emit)
 

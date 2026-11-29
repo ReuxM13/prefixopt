@@ -7,6 +7,8 @@ shim checks that PySide6 is importable before deferring to
 when the extras are missing.
 """
 
+import sys
+
 import typer
 
 from .common import console, error_console
@@ -14,6 +16,9 @@ from .common import console, error_console
 
 def gui() -> None:
     """Launch the graphical user interface."""
+    if sys.version_info < (3, 10):
+        error_console.print("[red]GUI requires Python 3.10 or newer. CLI/core support Python 3.9.[/red]")
+        raise typer.Exit(code=1)
     # First verify the GUI extra is installed.
     try:
         import PySide6  # noqa: F401  (import is the availability check)

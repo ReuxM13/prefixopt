@@ -19,6 +19,8 @@ most once.
 from ipaddress import IPv4Network, IPv6Network
 from typing import Iterable, List, Union
 
+from .coverage import check_cancelled
+
 
 def aggregate(
     networks: Iterable[Union[IPv4Network, IPv6Network]],
@@ -36,7 +38,9 @@ def aggregate(
     # The stack holds the partially-aggregated prefixes in order.
     stack: List[Union[IPv4Network, IPv6Network]] = []
 
-    for net in networks:
+    for index, net in enumerate(networks):
+        if index % 1024 == 0:
+            check_cancelled()
         stack.append(net)
 
         # Collapse the top of the stack as much as possible.

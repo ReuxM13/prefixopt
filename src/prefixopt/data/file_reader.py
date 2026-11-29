@@ -16,7 +16,6 @@ lazily.
 """
 
 import contextlib
-import csv
 import ipaddress
 import re
 import sys
@@ -41,6 +40,9 @@ from rich.progress import (
     TimeRemainingColumn,
 )
 
+from ..core.operations.coverage import check_cancelled
+from .text_tokens import IPV4_TOKEN, IPV6_TOKEN, iter_plain_tokens, special_candidates
+
 # Hard safety limits. They are deliberately generous but bounded so malformed
 # or hostile inputs cannot exhaust all memory.
 MAX_FILE_SIZE_MB = 700
@@ -64,6 +66,7 @@ class ProgressFileWrapper:
 
     def read(self, size: int = -1) -> bytes:
         """Read up to ``size`` bytes and advance the progress bar."""
+        check_cancelled()
         data = self.f.read(size)
         # progress may be None (or a nullcontext stand-in) when the bar is
         # disabled; guard the update so callers don't have to care.
@@ -84,19 +87,13 @@ def parse_ipv4(text: str) -> List[str]:
     :mod:`ipaddress`. This means the function happily extracts candidates from
     log lines, configs and other noisy text.
     """
-    ipv4_pattern = r"(?<![\w.:/])(?:\d{1,3}\.){3}\d{1,3}(?:/[^\s,;#\]\)\}\x22\x27]+)?(?![\w.:/])"
-    matches = re.findall(ipv4_pattern, text)
-    return [match.strip() for match in matches]
+    return [match.group() for match in IPV4_TOKEN.finditer(text)]
 
 
 def parse_ipv6(text: str) -> List[str]:
-    """Return all IPv6-looking tokens (with optional /mask) found in ``text``."""
-    # Lex the complete token, including a dotted IPv4 tail. Validity and
-    # segment lengths are checked by ipaddress, never by salvaging a substring.
-    ipv6_pattern = r"(?<![\w.:/%])[0-9a-fA-F.]*:[0-9a-fA-F:.]+(?:%[^\s,/;#\]\)\}\x22\x27]+)?(?:/[^\s,;#\]\)\}\x22\x27]+)?(?![\w.:/%])"
-    matches = re.findall(ipv6_pattern, text)
-    return [match.strip() for match in matches
-            if match.split("/", 1)[0].split("%", 1)[0].count(":") >= 2]
+    """Return complete IPv6 candidates, including dotted tails and masks."""
+    return [match.group() for match in IPV6_TOKEN.finditer(text)
+            if match.group().split('/', 1)[0].split('%', 1)[0].count(':') >= 2]
 
 
 def parse_ipv4_ranges(text: str) -> List[IPv4Network]:
@@ -221,7 +218,9 @@ def extract_prefixes_from_text(
     Duplicates or invalid matches are naturally filtered by the normaliser.
     """
     # Comments are metadata, never an additional source of routes.
+    check_cancelled()
     text = text.partition("#")[0]
+    specials, text = special_candidates(text)
     prefixes: List[Union[IPv4Network, IPv6Network]] = []
     seen: set = set()
 
@@ -233,6 +232,13 @@ def extract_prefixes_from_text(
             seen.add(key)
             prefixes.append(net)
 
+    for _, _, candidate in specials:
+        check_cancelled()
+        if candidate is not None:
+            network = normalize_single_ip(candidate, strict=strict)
+            if network is not None:
+                _add(network)
+
     # Ranges are handled separately because they span two addresses. Add them
     # first so their CIDR fragments win over the individual-token regex below.
     for net in parse_ipv4_ranges(text):
@@ -240,8 +246,9 @@ def extract_prefixes_from_text(
 
     # Consume ranges before token extraction so endpoints are not emitted twice.
     remainder = re.sub(r"(?<![\w.:/])(?:\d{1,3}\.){3}\d{1,3}\s*-\s*(?:\d{1,3}\.){3}\d{1,3}(?![\w.:/])", " ", text)
-    all_candidates = parse_ipv4(remainder) + parse_ipv6(remainder)
-    for candidate in all_candidates:
+    for index, (_, _, candidate) in enumerate(iter_plain_tokens(remainder)):
+        if index % 128 == 0:
+            check_cancelled()
         if not candidate:
             continue
         network = normalize_single_ip(candidate, strict=strict)
@@ -269,6 +276,8 @@ def _parse_lines_generator(
     whole line as a single network. Lines beginning with ``#`` are skipped.
     """
     for line_num, line in enumerate(line_iterator, 1):
+        if line_num % 128 == 1:
+            check_cancelled()
         if line_num > MAX_LINE_COUNT:
             raise ValueError(
                 f"Input exceeds the safety limit of {MAX_LINE_COUNT} lines."
@@ -311,6 +320,8 @@ def _parse_comments_generator(
     comment and returned verbatim (with a canonical ``# `` prefix added).
     """
     for line_num, line in enumerate(line_iterator, 1):
+        if line_num % 128 == 1:
+            check_cancelled()
         if line_num > MAX_LINE_COUNT:
             raise ValueError(
                 f"Input exceeds safety limit of {MAX_LINE_COUNT} lines."
@@ -352,41 +363,6 @@ def _read_txt_generator(
     """Stream networks from a plain text file."""
     with open(path, "r", encoding="utf-8") as f:
         yield from _parse_lines_generator(f, progress, task_id, strict=strict)
-
-
-def _read_csv_generator(
-    path: Path,
-    progress: Progress,
-    task_id: TaskID,
-    column_name: str = "prefix",
-    strict: bool = False,
-) -> Generator[Union[IPv4Network, IPv6Network], None, None]:
-    """Stream networks from a CSV file's ``prefix`` column (configurable)."""
-    with open(path, "r", encoding="utf-8") as f:
-        reader = csv.DictReader(f)
-        count = 0
-        for row in reader:
-            count += 1
-            if count > MAX_LINE_COUNT:
-                raise ValueError(
-                    f"CSV exceeds limit of {MAX_LINE_COUNT} rows."
-                )
-
-            if progress is not None:
-                progress.update(task_id, advance=50)
-
-            prefix_text = row.get(column_name, "").strip()
-            if not prefix_text:
-                continue
-
-            extracted = extract_prefixes_from_text(prefix_text, strict=strict)
-            if extracted:
-                yield from extracted
-            else:
-                try:
-                    yield ipaddress.ip_network(prefix_text, strict=strict)
-                except ValueError:
-                    pass
 
 
 def _read_json_generator(

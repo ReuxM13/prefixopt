@@ -3,16 +3,14 @@
 At most 160 visible blocks and 4096 characters/block are inspected per refresh.
 No QTextDocument formatting, full-document scans or per-line widgets are used.
 """
-import ipaddress
-import re
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QTimer
 from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor, QTextFormat
 from PySide6.QtWidgets import QTextEdit
 
+from ...data.file_reader import normalize_single_ip
+from ...data.text_tokens import iter_network_tokens
 from ..theme import MATRIX
-
-_TOKEN = re.compile(r"(?<![\w.:/])(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F]*:[0-9a-fA-F:]+)(?:/[^\s,;#\]\)]+)?")
 
 
 class PrefixHighlighter(QObject):
@@ -81,24 +79,23 @@ class PrefixHighlighter(QObject):
             content, sep, comment = text.partition('#')
             if sep:
                 decorate(block, len(content), len(comment) + 1, MATRIX['comment'])
-            for match in _TOKEN.finditer(content):
+            for start, end, token in iter_network_tokens(content):
                 if len(selections) >= 1998:
                     break
-                token = match.group()
                 try:
-                    ipaddress.ip_network(token, strict=False)
-                    valid = True
-                    network = ipaddress.ip_network(token, strict=False)
-                    if "/" in token and str(network) != token:
+                    network = normalize_single_ip(token, strict=False)
+                    valid = network is not None
+                    if valid and "/" in token and str(network) != token:
                         hints[block.blockNumber()] = f"Normalizes to {network} (Strict may reject host bits)"
                 except ValueError:
                     valid = False
                 if valid:
                     if '/' in token:
-                        slash = token.index('/')
-                        decorate(block, match.start() + slash, len(token) - slash, MATRIX['mask'])
+                        slash = content.find('/', start, end)
+                        if slash >= 0:
+                            decorate(block, slash, end - slash, MATRIX['mask'])
                 else:
-                    decorate(block, match.start(), len(token), error=True)
+                    decorate(block, start, end - start, error=True)
                     errors.add(block.blockNumber())
                     hints[block.blockNumber()] = f"Invalid IP/CIDR: {token[:80]}"
             inspected += 1

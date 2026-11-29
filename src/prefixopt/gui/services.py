@@ -39,6 +39,7 @@ from ..core.ip_counter import (
 )
 from ..core.ip_utils import IPNet, is_subnet_of, normalize_prefix
 from ..core.operations.aggregator import aggregate as aggregate_networks
+from ..core.operations.coverage import cancellation_scope
 from ..core.operations.diff import calculate_diff
 from ..core.operations.filter import filter_special
 from ..core.operations.overlap import (
@@ -51,10 +52,10 @@ from ..core.operations.subnetter import split_network
 from ..core.operations.subtractor import subtract_networks
 from ..core.pipeline import process_prefixes
 from ..data.file_reader import (
-    extract_prefixes_from_text,
     read_networks,
     read_prefixes_with_comments,
     read_stream,
+    read_stream_with_comments,
 )
 from .merge_audit import MergeAuditBuilder
 from .models import (
@@ -79,43 +80,27 @@ InputSource = Union[Path, str]
 def _load_networks(
     source: InputSource,
     strict: bool = False,
+    cancelled=None,
 ) -> Iterator[IPNet]:
     """Load networks from a file path or raw text, yielding IPNet objects."""
-    if isinstance(source, Path):
-        yield from read_networks(source, show_progress=False, strict=strict)
-    else:
-        # Parse the text line by line (mirroring the CLI's STDIN reader) so
-        # that duplicates on separate lines are preserved and per-line ranges
-        # behave identically to file input.
-        yield from read_stream(io.StringIO(source), strict=strict)
+    with cancellation_scope(cancelled):
+        if isinstance(source, Path):
+            yield from read_networks(source, show_progress=False, strict=strict)
+        else:
+            yield from read_stream(io.StringIO(source), strict=strict)
 
 
 def _load_with_comments(
     source: InputSource,
     strict: bool = False,
+    cancelled=None,
 ) -> Iterator[Tuple[IPNet, str]]:
-    """Load (network, comment) pairs from a file path or raw text. For string input, text after the first '#' on each line becomes the comment."""
-    if isinstance(source, Path):
-        yield from read_prefixes_with_comments(source, strict=strict)
-    else:
-        for line in source.splitlines():
-            line_stripped = line.strip()
-            if not line_stripped:
-                continue
-
-            comment = ""
-            content = line_stripped
-
-            if "#" in line_stripped:
-                parts = line_stripped.split("#", 1)
-                content = parts[0].strip()
-                raw_comment = parts[1].strip()
-                if raw_comment:
-                    comment = f"# {raw_comment}"
-
-            prefixes = extract_prefixes_from_text(content, strict=strict)
-            for p in prefixes:
-                yield (p, comment)
+    """Use the same physical-line/comment grammar for pasted text and files."""
+    with cancellation_scope(cancelled):
+        if isinstance(source, Path):
+            yield from read_prefixes_with_comments(source, strict=strict)
+        else:
+            yield from read_stream_with_comments(io.StringIO(source), strict=strict)
 
 
 def _deduplicate_commented(
@@ -622,7 +607,7 @@ def run_exclude(
         check_cancelled(cancelled)
 
     if append_comment and not keep_existing_comments:
-        source_list = list(checked(_load_networks(source, strict=strict)))
+        source_list = list(checked(_load_networks(source, strict=strict, cancelled=cancelled)))
         raw_result = subtract_networks(source_list, exclude_list, cancelled=cancelled)
         result = list(
             process_prefixes(
@@ -646,7 +631,7 @@ def run_exclude(
         source_prefixes: List[IPNet] = []
         comments_map: dict[IPNet, str] = {}
 
-        for net, comm in checked(_load_with_comments(source, strict=strict)):
+        for net, comm in checked(_load_with_comments(source, strict=strict, cancelled=cancelled)):
             if (ipv4_only and net.version != 4) or (ipv6_only and net.version != 6):
                 continue
             source_prefixes.append(net)
@@ -677,7 +662,7 @@ def run_exclude(
             formatted_text=formatted_text,
         )
 
-    source_list = list(checked(_load_networks(source, strict=strict)))
+    source_list = list(checked(_load_networks(source, strict=strict, cancelled=cancelled)))
     raw_result = subtract_networks(source_list, exclude_list, cancelled=cancelled)
 
     result = list(

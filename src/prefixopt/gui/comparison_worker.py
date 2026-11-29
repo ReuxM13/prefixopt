@@ -10,7 +10,7 @@ import traceback
 
 from PySide6.QtCore import QThread, Signal
 
-from ..core.operations.coverage import ComparisonCancelled
+from ..core.operations.coverage import ComparisonCancelled, cancellation_scope
 
 
 class ComparisonThread(QThread):
@@ -42,7 +42,8 @@ class ComparisonThread(QThread):
             self.cancelled.emit()
             return
         try:
-            value = self.fn(*self.args, **self.kwargs)
+            with cancellation_scope(self.is_cancelled):
+                value = self.fn(*self.args, **self.kwargs)
             if self.is_cancelled():
                 store = getattr(value, "store", None)
                 if store is not None:

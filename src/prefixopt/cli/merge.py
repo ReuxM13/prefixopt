@@ -20,6 +20,7 @@ from rich.table import Table
 from ..comments import merge_comments, normalize_comment
 from ..core.ip_counter import count_unique_ips
 from ..core.ip_utils import IPNet
+from ..core.operations.coverage import normalize_intervals, partition_sources
 from ..core.operations.overlap import (
     build_intersection_fragments,
     classify_overlap_pair,
@@ -280,10 +281,7 @@ def intersect(
             all_results = set()
             for sub, parent, _, _ in partial_overlaps:
                 all_results.update([sub, parent])
-            if all_results:
-                handle_output(
-                    sort_networks(list(all_results)), format, output_file
-                )
+            handle_output(sort_networks(list(all_results)), format, output_file)
             return
 
         # ---- 2 files: side-by-side comparison ----
@@ -379,85 +377,45 @@ def intersect(
             for sub, parent, _, _ in partial_overlaps:
                 all_results.extend([sub, parent])
             all_results = sort_networks(list(set(all_results)))
-            if all_results:
-                handle_output(all_results, format, output_file)
+            handle_output(all_results, format, output_file)
             return
 
-        # ---- 3+ files: presence matrix + pairwise overlaps ----
-        optimized_lists = []
-        for lst in all_lists:
-            opt = list(
-                process_prefixes(
-                    lst,
-                    sort=True,
-                    remove_nested=True,
-                    aggregate=True,
-                )
-            )
-            optimized_lists.append(opt)
+        # ---- 3+ files: exact address-space presence, not CIDR identity ----
+        normalized = [normalize_intervals(rows) for rows in all_lists]
+        del all_lists
 
-        sets = [set(lst) for lst in optimized_lists]
-        union = set()
-        for s in sets:
-            union.update(s)
+        def shared_rows():
+            for version, start, end, mask in partition_sources(normalized):
+                if not mask & (mask - 1):  # present in fewer than two sources
+                    continue
+                cls = ipaddress.IPv4Address if version == 4 else ipaddress.IPv6Address
+                for net in ipaddress.summarize_address_range(cls(start), cls(end)):
+                    yield net, mask
 
-        # Map each prefix to the indices of sources that contain it.
-        presence_map: Dict[str, List[int]] = {}
-        for net in union:
-            str_net = str(net)
-            presence_map[str_net] = [
-                idx for idx in range(num_files) if net in sets[idx]
-            ]
-
-        filtered = {
-            net
-            for net, indices in presence_map.items()
-            if len(indices) >= 2
-        }
-        common_prefixes = [
-            ipaddress.ip_network(ns, strict=False) for ns in filtered
-        ]
-        common_prefixes = sort_networks(common_prefixes)
-
-        console.print(
-            "\n[bold underline]Multi-Intersection Report[/bold underline]"
-        )
-        console.print(f"Sources: {', '.join(names)}")
-        console.print(
-            f"Prefixes appearing in at least 2 sources: "
-            f"{len(common_prefixes)}"
-        )
-        if common_prefixes:
-            table = Table(
-                title="Presence Matrix (≥2 sources)",
-                show_header=True,
-                header_style="bold cyan",
-            )
+        # The report is bounded; -o/stdout prefix output always includes ALL.
+        preview = []
+        count = 0
+        for net, mask in shared_rows():
+            count += 1
+            if len(preview) < 500:
+                preview.append((net, mask))
+        console.print("\n[bold underline]Multi-Intersection Report[/bold underline]")
+        console.print(f"Sources: {', '.join(names)}", markup=False)
+        console.print(f"Address-space fragments present in at least 2 sources: {count}")
+        if preview:
+            table = Table(title="Presence Matrix (≥2 sources)", header_style="bold cyan")
             table.add_column("Prefix", style="green")
-            for idx in range(num_files):
-                table.add_column(names[idx], justify="center")
-            for net in common_prefixes:
-                row = [str(net)]
-                for idx in range(num_files):
-                    row.append(
-                        "Y" if idx in presence_map[str(net)] else "N"
-                    )
-                table.add_row(*row)
+            for name in names:
+                table.add_column(name, justify="center")
+            for net, mask in preview:
+                table.add_row(str(net), *("Y" if mask & (1 << i) else "N"
+                                          for i in range(num_files)))
             console.print(table)
+            if count > len(preview):
+                console.print("Showing first 500 fragments. Prefix output includes the complete result.")
         else:
-            console.print(
-                "[yellow]No prefixes appear in at least 2 sources.[/yellow]"
-            )
-
-        # Output set: every prefix shared by any pair of sources.
-        out_set = set(common_prefixes)
-        for i in range(num_files):
-            for j in range(i + 1, num_files):
-                out_set.update(sets[i] & sets[j])
-        if out_set:
-            handle_output(
-                sort_networks(list(out_set)), format, output_file
-            )
+            console.print("[yellow]No prefixes appear in at least 2 sources.[/yellow]")
+        handle_output((net for net, _ in shared_rows()), format, output_file)
 
     except Exception as e:
         error_console.print(f"[red]Error: {e}[/red]")

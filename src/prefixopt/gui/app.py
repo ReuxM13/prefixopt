@@ -440,6 +440,8 @@ def _build_stylesheet(dark: bool = True) -> str:
 
 def run_gui() -> None:
     """Create the QApplication, main window and start the event loop."""
+    if sys.version_info < (3, 10):
+        raise RuntimeError("GUI requires Python 3.10 or newer; CLI/core support Python 3.9.")
     from . import _setup_logging
     _setup_logging()
     set_windows_app_id()

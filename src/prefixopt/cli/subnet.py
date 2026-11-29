@@ -30,6 +30,18 @@ from .common import OutputFormat, console, error_console, handle_output, is_inte
 
 MAX_SPLIT_OUTPUT = 500_000
 
+
+def _split_record(network, target_length, remaining):
+    """List contract: never widen smaller rows; count all output occurrences."""
+    maximum = 32 if network.version == 4 else 128
+    if not 0 <= target_length <= maximum:
+        raise ValueError(f"Target prefix length for IPv{network.version} must be between 0 and {maximum}")
+    if network.prefixlen >= target_length:
+        if remaining < 1:
+            raise ValueError("Split output exceeds the maximum allowed number of prefixes")
+        return [network]
+    return split_network(network, target_length, max_subnets=remaining)
+
 def _write_commented_output(
     items: List[Tuple[Union[IPv4Network, IPv6Network], str]],
     output_file: Optional[Path],
@@ -52,7 +64,7 @@ def _write_commented_output(
 
 def split(
     target_length: int = typer.Argument(
-        ..., help="Target prefix length (e.g., 24 for /24)"
+        ..., help="Target length (e.g. 24); already smaller networks stay unchanged"
     ),
     prefix: Optional[str] = typer.Argument(
         None,
@@ -122,7 +134,7 @@ def split(
         if input_file:
             if commented_mode:
                 for net, comment in read_prefixes_with_comments(input_file):
-                    for sub in split_network(net, target_length, max_subnets=MAX_SPLIT_OUTPUT - len(commented_result)):
+                    for sub in _split_record(net, target_length, MAX_SPLIT_OUTPUT - len(commented_result)):
                         effective_comment = (
                             comment
                             if (keep_comments or keep_existing_comments)
@@ -137,12 +149,12 @@ def split(
                         commented_result.append((sub, effective_comment))
             else:
                 for p in read_networks(input_file):
-                    result.extend(split_network(p, target_length, max_subnets=MAX_SPLIT_OUTPUT - len(result)))
+                    result.extend(_split_record(p, target_length, MAX_SPLIT_OUTPUT - len(result)))
         elif not sys.stdin.isatty() and not prefix:
             # No explicit prefix and piped input available.
             if commented_mode:
                 for net, comment in read_stream_with_comments(sys.stdin):
-                    for sub in split_network(net, target_length, max_subnets=MAX_SPLIT_OUTPUT - len(commented_result)):
+                    for sub in _split_record(net, target_length, MAX_SPLIT_OUTPUT - len(commented_result)):
                         effective_comment = (
                             comment
                             if (keep_comments or keep_existing_comments)
@@ -157,11 +169,11 @@ def split(
                         commented_result.append((sub, effective_comment))
             else:
                 for p in read_stream(sys.stdin):
-                    result.extend(split_network(p, target_length, max_subnets=MAX_SPLIT_OUTPUT - len(result)))
+                    result.extend(_split_record(p, target_length, MAX_SPLIT_OUTPUT - len(result)))
         elif prefix:
             # Single-prefix mode from the command line.
             network = ipaddress.ip_network(prefix, strict=False)
-            result = split_network(network, target_length)
+            result = _split_record(network, target_length, MAX_SPLIT_OUTPUT)
             if append_comment:
                 commented_result = [
                     (sub, apply_append_comment("", append_comment, False))

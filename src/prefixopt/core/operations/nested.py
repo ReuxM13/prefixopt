@@ -13,6 +13,8 @@ it can pass ``assume_sorted=True`` to skip the redundant sort.
 from ipaddress import IPv4Network, IPv6Network
 from typing import Iterable, List, Union
 
+from .coverage import check_cancelled
+
 
 def remove_nested(
     networks: Iterable[Union[IPv4Network, IPv6Network]],
@@ -51,7 +53,9 @@ def remove_nested(
     last_added = sorted_networks[0]
     optimized.append(last_added)
 
-    for current in sorted_networks[1:]:
+    for index, current in enumerate(sorted_networks[1:]):
+        if index % 1024 == 0:
+            check_cancelled()
         # A new IP version can never be nested in the previous one.
         if current.version != last_added.version:
             optimized.append(current)
