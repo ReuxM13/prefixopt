@@ -1,4 +1,4 @@
-"""Intersection GUI: address-space differences for 2+ sources; legacy self-check."""
+"""Intersection GUI: address-space differences for 2+ sources; bounded single-source self-check."""
 
 import weakref
 from html import escape
@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 from ..comparison import run_coverage
 from ..comparison_worker import ComparisonThread
 from ..output_formatter import format_prefixes
-from ..services import run_intersect
+from ..services import run_self_intersect
 from ..typography import TITLE_PT, font_style
 from ..widgets.comparison_panel import ComparisonPanel
 from ..widgets.input_panel import InputPanel
@@ -59,7 +59,7 @@ class IntersectTab(BaseOperationTab):
         self._user_toggled_sources = False
         self._auto_collapsed = False
 
-        # Keep the shared lifecycle, but replace its vertical/scrolling layout.
+        # Intersect uses its own source navigation, not the scrollable host.
         self.scroll_area.takeWidget()
         self.scroll_area.setParent(self)
         self.scroll_area.hide()
@@ -189,10 +189,6 @@ class IntersectTab(BaseOperationTab):
             else None
         )
 
-    def get_splitter_widget(self):
-        # Own versioned settings avoid applying legacy vertical splitter sizes.
-        return None
-
     def _apply_initial_sizes(self):
         self.splitter.setSizes(self._workspace_sizes)
         self._resize_source_navigation()
@@ -251,7 +247,6 @@ class IntersectTab(BaseOperationTab):
 
     def _expand_output(self):
         # Results never jump or change the user's manually chosen split ratio.
-        self._result_received = True
         self._adapt_width()
 
     def _select_source(self, index):
@@ -441,13 +436,13 @@ class IntersectTab(BaseOperationTab):
         if len(self._sources) == 1:
             self.result_stack.setCurrentWidget(self.split_output)
             worker = ComparisonThread(
-                run_intersect,
+                run_self_intersect,
                 self._sources[0],
                 strict=self.strict.isChecked(),
-                name1=self._names[0],
+                name=self._names[0],
             )
             worker.kwargs["cancelled"] = worker.is_cancelled
-            worker.signals.result.connect(self._on_self_result)
+            worker.result.connect(self._on_self_result)
         else:
             self.result_stack.setCurrentWidget(self.comparison)
             self.comparison.set_report_text("Comparing address space…")
@@ -455,13 +450,13 @@ class IntersectTab(BaseOperationTab):
                 run_coverage, self._sources, self._names, strict=self.strict.isChecked()
             )
             worker.kwargs["cancelled"] = worker.is_cancelled
-            worker.kwargs["status"] = worker.signals.status.emit
-            worker.signals.result.connect(self._on_coverage_result)
+            worker.kwargs["status"] = worker.status.emit
+            worker.result.connect(self._on_coverage_result)
         worker.setParent(self)
-        worker.signals.status.connect(
+        worker.status.connect(
             self.progress_panel.set_status, Qt.QueuedConnection
         )
-        worker.signals.error.connect(self._on_error, Qt.QueuedConnection)
+        worker.error.connect(self._on_error, Qt.QueuedConnection)
         self._start_worker(worker, "Reading sources…")
 
     @Slot(object)
@@ -484,19 +479,19 @@ class IntersectTab(BaseOperationTab):
             return
         self._accept_result()
         self._expand_output()
-        pairs = report.partial_overlaps
+        pairs = report.pairs
         rows = "".join(
             f"<tr><td>{sub}</td><td>{parent}</td></tr>"
-            for sub, parent, _, _ in pairs[:500]
+            for sub, parent in pairs[:500]
         )
         self.split_output.set_report_html(
-            f"<h3>Internal overlaps · {escape(report.name1)}</h3>"
+            f"<h3>Internal overlaps · {escape(report.name)}</h3>"
             f"<p>{report.overlap_count:,} overlaps. Showing up to 500.</p>"
             "<table cellpadding='5'><tr><th>Subnet</th><th>Parent</th></tr>"
             + rows
             + "</table>"
         )
-        self.split_output.set_output_text(format_prefixes(report.all_results, "list"))
+        self.split_output.set_output_text(format_prefixes(report.prefixes, "list"))
         self.progress_panel.set_status(f"Done. {report.overlap_count:,} internal overlaps.")
 
     def _cancel_current_worker(self):
@@ -511,8 +506,8 @@ class IntersectTab(BaseOperationTab):
             worker.dispose()
             return False
         self._current_worker = worker
-        worker.signals.cancelled.connect(self._on_worker_cancelled, Qt.QueuedConnection)
-        worker.signals.finished.connect(self._on_worker_finished, Qt.QueuedConnection)
+        worker.cancelled.connect(self._on_worker_cancelled, Qt.QueuedConnection)
+        worker.finished.connect(self._on_worker_finished, Qt.QueuedConnection)
         worker.start()
         return True
 

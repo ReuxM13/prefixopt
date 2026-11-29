@@ -8,7 +8,7 @@ can depend on it cheaply.
 
 import ipaddress
 from ipaddress import IPv4Network, IPv6Network
-from typing import Literal, Union
+from typing import Union
 
 # A network in prefixopt is always either an IPv4 or an IPv6 network.
 # Using a single alias everywhere keeps signatures short and consistent.
@@ -79,11 +79,6 @@ def normalize_prefix(s: str, strict: bool = False) -> IPNet:
         if ip.version == 4:
             return ipaddress.IPv4Network(f"{ip}/32", strict=False)
         return ipaddress.IPv6Network(f"{ip}/128", strict=False)
-
-
-def get_version(net: IPNet) -> Literal[4, 6]:
-    """Return the IP version (4 or 6) of a network."""
-    return net.version
 
 
 def is_subnet_of(a: IPNet, b: IPNet) -> bool:

@@ -5,7 +5,6 @@ Only ranges are stored; CIDRs are generated lazily by the page/export reader.
 """
 
 import atexit
-import sys
 import tempfile
 import threading
 import weakref
@@ -13,23 +12,11 @@ from pathlib import Path
 from typing import Iterator, List, Optional
 
 from ..core.operations.coverage import Segment
+from ..data.atomic_output import application_directory
 
 MEMORY_SEGMENTS = 50_000
 _live_stores = weakref.WeakSet()
 _registry_lock = threading.Lock()
-
-
-def application_directory() -> Path:
-    """Frozen exe directory, checkout root, or installed launcher directory.
-
-    Never silently fall back to the current working directory or system temp.
-    """
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
-    for parent in Path(__file__).resolve().parents:
-        if (parent / "pyproject.toml").is_file():
-            return parent
-    return Path(sys.argv[0]).resolve().parent
 
 
 def local_tempfile(directory: Path):

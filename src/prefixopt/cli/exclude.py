@@ -36,20 +36,6 @@ from ..data.file_reader import (
 from .common import OutputFormat, console, error_console, handle_output, is_interactive
 
 
-def _inherited_comment(
-    fragment: IPNet,
-    comments_map: Dict[IPNet, str],
-    source_prefixes: List[IPNet],
-) -> str:
-    """Return the comment that should be inherited by a resulting fragment.
-
-    If the fragment exactly matches a source prefix its comment is used;
-    otherwise we find the smallest source network that contains it and
-    inherit that parent's comment (used after hole-punching).
-    """
-    return CommentIndex(comments_map).get(fragment)
-
-
 def exclude(
     target: str = typer.Argument(
         ..., help="Prefix to exclude (e.g. 10.0.0.0/8) OR path to file"

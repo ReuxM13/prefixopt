@@ -19,13 +19,13 @@ from PySide6.QtWidgets import (
     QStackedWidget,
 )
 
-from ..comparison_worker import ComparisonThread as Worker
+from ..comparison_worker import ComparisonThread
 from ..models import ExcludeResult
 from ..services import run_exclude
 from ..widgets.comment_options import CommentAnnotationMixin
 from ..widgets.input_panel import InputPanel
 from ..widgets.prefix_input_widget import PrefixInputWidget
-from ..widgets.workspace_options import WorkspaceOptions as OptionsGroup
+from ..widgets.workspace_options import WorkspaceOptions
 from .workspace_operation_tab import WorkspaceOperationTab
 
 
@@ -56,7 +56,7 @@ class ExcludeTab(WorkspaceOperationTab, CommentAnnotationMixin):
         )
         self.control_layout.addWidget(self.source_input)
 
-        target_mode_group = OptionsGroup("Target mode")
+        target_mode_group = WorkspaceOptions("Target mode")
         target_mode_row = QHBoxLayout()
         self.single_target_radio = QRadioButton("Single prefix")
         self.multi_target_radio = QRadioButton("File / Text")
@@ -86,7 +86,7 @@ class ExcludeTab(WorkspaceOperationTab, CommentAnnotationMixin):
         self.target_stack.addWidget(self.multi_target_widget)
         self.control_layout.addWidget(self.target_stack)
 
-        options = OptionsGroup("Exclude options")
+        options = WorkspaceOptions("Exclude options")
         self.keep_comments = QCheckBox("Keep comments")
         self.append_comment = QLineEdit()
         self.append_comment.setPlaceholderText("Optional comment for remaining fragments")
@@ -196,7 +196,7 @@ class ExcludeTab(WorkspaceOperationTab, CommentAnnotationMixin):
             self.progress_panel.set_state("Error", "Error")
             return
 
-        worker = Worker(
+        worker = ComparisonThread(
             run_exclude,
             source,
             target,
@@ -211,12 +211,11 @@ class ExcludeTab(WorkspaceOperationTab, CommentAnnotationMixin):
         )
         worker.kwargs["cancelled"] = worker.is_cancelled
         self._connect_result(worker, self._on_exclude_result)
-        worker.signals.error.connect(self._on_error)
+        worker.error.connect(self._on_error)
         self._start_worker(worker, "Excluding...")
 
     def _on_exclude_result(self, result: ExcludeResult) -> None:
         """Handle the exclude result event."""
-        self._expand_output()
         self.output_panel.set_text(result.formatted_text, preserve_markup=True)
         self.progress_panel.set_status(
             f"Done. Fragments: {result.total_count}"

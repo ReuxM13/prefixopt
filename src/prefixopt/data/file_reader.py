@@ -41,7 +41,7 @@ from rich.progress import (
 )
 
 from ..core.operations.coverage import check_cancelled
-from .text_tokens import IPV4_TOKEN, IPV6_TOKEN, iter_plain_tokens, special_candidates
+from .text_tokens import iter_plain_tokens, special_candidates
 
 # Hard safety limits. They are deliberately generous but bounded so malformed
 # or hostile inputs cannot exhaust all memory.
@@ -78,22 +78,6 @@ class ProgressFileWrapper:
 # ---------------------------------------------------------------------------
 # Regex-based extraction
 # ---------------------------------------------------------------------------
-
-
-def parse_ipv4(text: str) -> List[str]:
-    """Return all IPv4-looking tokens (with optional /mask) found in ``text``.
-
-    The regex is intentionally permissive; validity is checked later by
-    :mod:`ipaddress`. This means the function happily extracts candidates from
-    log lines, configs and other noisy text.
-    """
-    return [match.group() for match in IPV4_TOKEN.finditer(text)]
-
-
-def parse_ipv6(text: str) -> List[str]:
-    """Return complete IPv6 candidates, including dotted tails and masks."""
-    return [match.group() for match in IPV6_TOKEN.finditer(text)
-            if match.group().split('/', 1)[0].split('%', 1)[0].count(':') >= 2]
 
 
 def parse_ipv4_ranges(text: str) -> List[IPv4Network]:

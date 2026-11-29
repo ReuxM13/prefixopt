@@ -123,12 +123,6 @@ class InputPanel(QWidget):
             self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.updateGeometry()
 
-    def display_name(self) -> Optional[str]:
-        """Return the file name of the selected file, or None in text mode."""
-        if self._selected_file:
-            return self._selected_file.name
-        return None
-
     def _init_ui(self) -> None:
         """Build the child widgets and layout."""
         root = QVBoxLayout(self)

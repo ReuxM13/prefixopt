@@ -28,5 +28,5 @@ def apply_matrix_theme(app):
     from .typography import apply_typography
     apply_typography(app)
     _apply_dark_palette(app)
-    app.setStyleSheet(_build_stylesheet(True))
+    app.setStyleSheet(_build_stylesheet())
     app.setProperty("prefixoptTheme", "matrix")

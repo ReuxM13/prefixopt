@@ -1,4 +1,4 @@
-"""Owned QThread tasks for Intersect; lifetime extends past run() completion.
+"""Owned QThread tasks for GUI operations and exports; lifetime extends past run() completion.
 
 Unlike an auto-deleting QRunnable, the object is deleted on the GUI thread
 only after QThread.finished. This is important for rapid page replacement,
@@ -25,11 +25,6 @@ class ComparisonThread(QThread):
         self.args = args
         self.kwargs = kwargs
         self._cancelled = threading.Event()
-
-    @property
-    def signals(self):
-        # Matches the existing tab's Worker signal interface.
-        return self
 
     def cancel(self):
         self._cancelled.set()

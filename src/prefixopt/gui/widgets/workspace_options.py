@@ -28,8 +28,5 @@ class WorkspaceOptions(QWidget):
         self.toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
         self.body.setVisible(expanded)
 
-    def add_widget(self, widget):
-        self._layout.addWidget(widget)
-
     def add_layout(self, layout):
         self._layout.addLayout(layout)

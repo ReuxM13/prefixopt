@@ -13,9 +13,6 @@ The same ``app`` object is referenced by the ``prefixopt`` console script
 declared in ``pyproject.toml`` (``[project.scripts]``).
 """
 
-import os
-import sys
-
 import typer
 
 from .cli import diff as diff_cmd
@@ -51,7 +48,4 @@ app.command(name="gui")(gui_cmd.gui)
 
 
 if __name__ == "__main__":
-    # When executed directly as a script, ensure the package directory is on
-    # sys.path so imports work from a source checkout without installation.
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     app()

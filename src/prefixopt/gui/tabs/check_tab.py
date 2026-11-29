@@ -8,7 +8,6 @@ import logging
 from html import escape
 from typing import Any
 
-from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -16,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...core.ip_utils import normalize_prefix
-from ..comparison_worker import ComparisonThread as Worker
+from ..comparison_worker import ComparisonThread
 from ..models import CheckResult
 from ..services import run_check
 from ..typography import SECTION_PT, font_style
@@ -94,15 +93,6 @@ class CheckTab(WorkspaceOperationTab):
 
         self._update_state()
 
-    def _is_dark_theme(self) -> bool:
-        bg = self.palette().color(QPalette.ColorRole.Window)
-        luminance = (
-            0.299 * bg.redF()
-            + 0.587 * bg.greenF()
-            + 0.114 * bg.blueF()
-        )
-        return luminance < 0.5
-
     def _build_found_html(self, result: CheckResult) -> str:
         from ..theme import MATRIX
         color_found, color_net = MATRIX['mask'], MATRIX['mask']
@@ -170,14 +160,13 @@ class CheckTab(WorkspaceOperationTab):
         except ValueError as exc:
             self._on_error(f"ValueError: {exc}")
             return
-        worker = Worker(run_check, target, source)
+        worker = ComparisonThread(run_check, target, source)
         self._connect_result(worker, self._on_check_result)
-        worker.signals.error.connect(self._on_error)
+        worker.error.connect(self._on_error)
         self._start_worker(worker, "Checking...")
 
     def _on_check_result(self, result: CheckResult) -> None:
         """Handle the check result event."""
-        self._expand_output()
 
         if result.found:
             self.split_output.set_report_html(

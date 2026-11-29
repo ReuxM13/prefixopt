@@ -47,7 +47,6 @@ class DetachableWidgetManager:
         self.popup_window = None
 
         # Remember the original insertion point so we can restore it exactly.
-        self.original_parent = widget.parentWidget()
         self.is_splitter = False
         self.original_splitter = None
         self.original_layout = None

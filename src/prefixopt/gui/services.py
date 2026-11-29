@@ -4,12 +4,13 @@ Service layer for the GUI.
 Each ``run_*`` function performs one complete operation: it loads inputs from
 either a file path or raw text, calls the core algorithms, and returns a result
 dataclass (see ``models.py``) containing a ready-to-display ``formatted_text``.
-Functions are executed off the GUI thread by ``Worker`` so the UI stays
+Functions are executed off the GUI thread by ``ComparisonThread`` so the UI stays
 responsive. This module is the GUI equivalent of the CLI command modules but
 returns structured objects instead of printing to stdout.
 
 Key entry points: run_optimize, run_add, run_filter, run_merge, run_exclude,
-run_split, run_diff, run_intersect, run_multi_intersect, run_stats, run_check.
+run_self_intersect, run_stats, run_check. List Split lives in list_processing;
+multi-source Intersect lives in comparison. CLI/API Diff live outside the GUI.
 """
 
 
@@ -17,7 +18,6 @@ import io
 import ipaddress
 from pathlib import Path
 from typing import (
-    Dict,
     Iterable,
     Iterator,
     List,
@@ -33,22 +33,14 @@ from ..comments import (
     normalize_comment,
 )
 from ..core.ip_counter import (
-    count_unique_ips,
     get_duplicate_prefixes,
     get_prefix_statistics,
 )
 from ..core.ip_utils import IPNet, is_subnet_of, normalize_prefix
 from ..core.operations.aggregator import aggregate as aggregate_networks
 from ..core.operations.coverage import cancellation_scope
-from ..core.operations.diff import calculate_diff
 from ..core.operations.filter import filter_special
-from ..core.operations.overlap import (
-    build_intersection_fragments,
-    classify_overlap_pair,
-    find_two_list_overlaps,
-)
 from ..core.operations.sorter import sort_networks
-from ..core.operations.subnetter import split_network
 from ..core.operations.subtractor import subtract_networks
 from ..core.pipeline import process_prefixes
 from ..data.file_reader import (
@@ -60,16 +52,11 @@ from ..data.file_reader import (
 from .merge_audit import MergeAuditBuilder
 from .models import (
     CheckResult,
-    DiffReport,
     ExcludeResult,
     FilterResult,
-    IntersectReport,
     MergeResult,
-    MultiIntersectReport,
     OptimizeResult,
-    PairwiseExact,
-    PairwisePartial,
-    SplitResult,
+    SelfOverlapResult,
     StatsResult,
 )
 from .output_formatter import format_prefixes, format_statistics
@@ -456,124 +443,29 @@ def run_merge(
     )
 
 
-def run_intersect(
-    source1: InputSource,
-    source2: Optional[InputSource] = None,
+def run_self_intersect(
+    source: InputSource,
     strict: bool = False,
-    name1: str = "Source A",
-    name2: str = "Source B",
+    name: str = "Source A",
     cancelled=None,
-) -> IntersectReport:
-    """Compute intersections between one/two sources (exact matches and partial overlaps)."""
-    def checked_load(source):
-        from ..core.operations.coverage import ComparisonCancelled
-        for index, net in enumerate(_load_networks(source, strict=strict)):
-            if index % 512 == 0 and cancelled and cancelled():
-                raise ComparisonCancelled()
-            yield net
-    list1 = list(checked_load(source1))
-    self_mode = source2 is None
+) -> SelfOverlapResult:
+    """Count internal overlaps exactly; bound only the displayed pair preview.
 
-    if self_mode:
-        list2 = list1
-        name2 = name1
-    else:
-        list2 = list(checked_load(source2))
+    Two or more sources use comparison.run_coverage, not this self-check.
+    Duplicate rows count as distinct occurrences. Participant output is full.
+    """
+    from ..core.operations.self_overlap import summarize_self_overlaps
 
-    volume1 = count_unique_ips(list1)
-    volume2 = volume1 if self_mode else count_unique_ips(list2)
-
-    sorted1 = sort_networks(list1)
-
-    if self_mode:
-        common: set[IPNet] = set()
-        from ..core.operations.self_overlap import summarize_self_overlaps
-        raw_overlaps, overlap_count, participants, shared = summarize_self_overlaps(
-            sorted1, cancelled=cancelled
+    with cancellation_scope(cancelled):
+        pairs, count, participants, _ = summarize_self_overlaps(
+            _load_networks(source, strict=strict), cancelled=cancelled
         )
-        common = shared
-    else:
-        set1 = set(list1)
-        set2 = set(list2)
-        common = set1.intersection(set2)
-        sorted2 = sort_networks(list2)
-        raw_overlaps = find_two_list_overlaps(sorted1, sorted2)
-
-    partial_overlaps: List[Tuple[IPNet, IPNet, str, str]] = []
-
-    for net1, net2 in raw_overlaps:
-        _, subnet, supernet, src_sub, src_super = classify_overlap_pair(
-            net1, net2, name1, name2 if not self_mode else name1
+        return SelfOverlapResult(
+            pairs=[(child, parent) for parent, child in pairs],
+            prefixes=sort_networks(participants),
+            overlap_count=count,
+            name=name,
         )
-        partial_overlaps.append((subnet, supernet, src_sub, src_super))
-
-    intersection_fragments: List[IPNet] = build_intersection_fragments(common, raw_overlaps)
-
-    volume_intersection = (
-        count_unique_ips(intersection_fragments)
-        if intersection_fragments
-        else 0
-    )
-
-    cov1 = (volume_intersection / volume1 * 100) if volume1 > 0 else 0.0
-    cov2 = (volume_intersection / volume2 * 100) if volume2 > 0 else 0.0
-
-    all_results = list(common)
-    for sub, parent, _, _ in partial_overlaps:
-        all_results.extend([sub, parent])
-    all_results = sort_networks(list(participants if self_mode else set(all_results)))
-
-    return IntersectReport(
-        exact_matches=sort_networks(list(common)),
-        partial_overlaps=partial_overlaps,
-        volume1=volume1,
-        volume2=volume2,
-        volume_intersection=volume_intersection,
-        coverage1=cov1,
-        coverage2=cov2,
-        all_a_in_b=(volume1 > 0 and volume_intersection == volume1),
-        all_b_in_a=(volume2 > 0 and volume_intersection == volume2),
-        self_mode=self_mode,
-        overlap_count=overlap_count if self_mode else len(raw_overlaps),
-        name1=name1,
-        name2=name2,
-        all_results=all_results,
-    )
-
-
-def run_diff(
-    new_source: InputSource,
-    old_source: InputSource,
-    ipv4_only: bool = False,
-    ipv6_only: bool = False,
-    strict: bool = False,
-) -> DiffReport:
-
-    """Semantic diff: both sources are optimized before comparing."""
-    def prepare(src: InputSource) -> List[IPNet]:
-        """Read and optimise one side of the diff."""
-        raw = _load_networks(src, strict=strict)
-        return list(
-            process_prefixes(
-                raw,
-                sort=True,
-                remove_nested=True,
-                aggregate=True,
-                ipv4_only=ipv4_only,
-                ipv6_only=ipv6_only,
-            )
-        )
-
-    new_list = prepare(new_source)
-    old_list = prepare(old_source)
-
-    added, removed, unchanged = calculate_diff(new_list, old_list)
-
-    return DiffReport(
-        added=sort_networks(list(added)),
-        removed=sort_networks(list(removed)),
-        unchanged=sort_networks(list(unchanged)),
-    )
 
 
 def run_exclude(
@@ -684,47 +576,6 @@ def run_exclude(
     )
 
 
-def run_split(
-    source: InputSource,
-    target_length: int,
-    fmt: str = "list",
-    keep_comments: bool = False,
-    append_comment: Optional[str] = None,
-    keep_existing_comments: bool = False,
-    strict: bool = False,
-) -> SplitResult:
-    """Split each source network into subnets of the target prefix length."""
-    if keep_comments or append_comment:
-        commented: List[Tuple[IPNet, str]] = []
-        for net, comment in _load_with_comments(source, strict=strict):
-            for sub in split_network(net, target_length, max_subnets=500_000 - len(commented)):
-                inherited = comment if keep_comments or keep_existing_comments else ""
-                if append_comment:
-                    inherited = apply_append_comment(
-                        inherited,
-                        append_comment,
-                        keep_existing=keep_existing_comments,
-                    )
-                commented.append((sub, inherited))
-        return SplitResult(
-            total_count=len(commented),
-            formatted_text=format_prefixes([], fmt, commented=commented),
-        )
-
-    all_subnets: List[IPNet] = []
-
-    for net in _load_networks(source, strict=strict):
-        subs = split_network(net, target_length, max_subnets=500_000 - len(all_subnets))
-        all_subnets.extend(subs)
-
-    formatted_text = format_prefixes(all_subnets, fmt)
-
-    return SplitResult(
-        total_count=len(all_subnets),
-        formatted_text=formatted_text,
-    )
-
-
 def run_stats(source: InputSource, strict: bool = False) -> StatsResult:
     """Return summary statistics for a source list."""
     data = list(_load_networks(source, strict=strict))
@@ -787,130 +638,4 @@ def run_check(
         found=len(containing) > 0,
         containing_networks=containing,
         formatted_text=formatted_text,
-    )
-
-
-def run_multi_intersect(
-    *sources: InputSource,
-    strict: bool = False,
-    source_names: Optional[List[str]] = None,
-) -> MultiIntersectReport:
-    """Analyse 2+ sources, building a presence matrix and pairwise exact/partial overlaps."""
-    if len(sources) < 2:
-        raise ValueError("Multi-intersect requires at least 2 sources")
-
-    lists: List[List[IPNet]] = []
-    volumes: List[int] = []
-
-    for source in sources:
-        raw = _load_networks(source, strict=strict)
-        optimized = list(
-            process_prefixes(
-                raw, sort=True, remove_nested=True, aggregate=True
-            )
-        )
-        lists.append(optimized)
-        volumes.append(count_unique_ips(optimized))
-
-    num_sources = len(sources)
-    if source_names is None:
-        source_names = [f"Source {i + 1}" for i in range(num_sources)]
-
-    freq: Dict[str, int] = {}
-    for lst in lists:
-        for net in lst:
-            key = str(net)
-            freq[key] = freq.get(key, 0) + 1
-
-    sets = [set(lst) for lst in lists]
-
-    str_sets = [{str(n) for n in s} for s in sets]
-
-    presence_map: Dict[str, List[int]] = {}
-    for key in freq:
-        presence_map[key] = [
-            idx
-            for idx in range(num_sources)
-            if key in str_sets[idx]
-        ]
-
-    all_prefixes = [ipaddress.ip_network(key, strict=False) for key in freq]
-    all_prefixes = sort_networks(all_prefixes)
-
-    # True common address space across all sources, not the union.
-    common_space = lists[0]
-    for other in lists[1:]:
-        overlaps = find_two_list_overlaps(common_space, other)
-        common_space = list(process_prefixes(
-            (a if a.prefixlen >= b.prefixlen else b for a, b in overlaps),
-            sort=True, remove_nested=True, aggregate=True,
-        ))
-    intersection_volume = count_unique_ips(common_space) if common_space else 0
-
-    filtered = [
-        net for net in all_prefixes
-        if len(presence_map.get(str(net), [])) >= 2
-    ]
-
-    filtered_unique_ips = count_unique_ips(filtered) if filtered else 0
-
-    pairwise_exact: List[PairwiseExact] = []
-    for i in range(num_sources):
-        for j in range(i + 1, num_sources):
-            exact = sort_networks(list(sets[i] & sets[j]))
-            if exact:
-                pairwise_exact.append(
-                    PairwiseExact(
-                        name_a=source_names[i],
-                        name_b=source_names[j],
-                        prefixes=exact,
-                    )
-                )
-
-    sorted_lists = [sort_networks(lst) for lst in lists]
-    pairwise_partial: List[PairwisePartial] = []
-
-    for i in range(num_sources):
-        for j in range(i + 1, num_sources):
-            raw_overlaps = find_two_list_overlaps(
-                sorted_lists[i], sorted_lists[j]
-            )
-            for net1, net2 in raw_overlaps:
-                is_ident, subnet, supernet, src_sub, src_super = classify_overlap_pair(
-                    net1, net2, source_names[i], source_names[j]
-                )
-                if not is_ident:
-                    pairwise_partial.append(
-                        PairwisePartial(
-                            subnet=subnet,
-                            supernet=supernet,
-                            source_subnet=src_sub,
-                            source_supernet=src_super,
-                        )
-                    )
-
-    pairwise_partial.sort(
-        key=lambda x: (x.subnet.version, int(x.subnet.network_address))
-    )
-
-    out_set: set[IPNet] = set(filtered)
-    for pe in pairwise_exact:
-        out_set.update(pe.prefixes)
-    for pp in pairwise_partial:
-        out_set.update([pp.subnet, pp.supernet])
-
-    output_prefixes = sort_networks(list(out_set))
-
-    return MultiIntersectReport(
-        common_prefixes=all_prefixes,
-        presence_map=presence_map,
-        volumes=volumes,
-        intersection_volume=intersection_volume,
-        source_names=source_names,
-        source_count=num_sources,
-        filtered_prefixes=filtered,
-        pairwise_exact=pairwise_exact,
-        pairwise_partial=pairwise_partial,
-        output_prefixes=output_prefixes,
-        filtered_unique_ips=filtered_unique_ips,
     )

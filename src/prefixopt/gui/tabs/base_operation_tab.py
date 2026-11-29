@@ -1,22 +1,12 @@
-"""
-Base class for all operation tabs in the GUI.
+"""Shared controls, busy/error state and shortcut hooks for operation tabs.
 
-It provides the standard tab skeleton:
-    * a scrollable control area at the top (where subclasses add inputs);
-    * an output widget (OutputPanel or SplitOutputPanel);
-    * a ProgressPanel with status and Cancel at the bottom;
-    * a QSplitter that initially favours controls, then expands the output
-      once the first result arrives.
-
-It also owns the background-task lifecycle: subclasses build a
-:class:`~prefixopt.gui.workers.Worker`, connect its signals and call
-:meth:`_start_worker`. Only one task per tab runs at a time.
+Horizontal workspaces and Intersect own their layouts and QThread lifetime.
+The base does not launch pool tasks or impose obsolete vertical splitter ratios.
 """
 
 import logging
 from typing import Optional, Union
 
-from PySide6.QtCore import Qt, QThreadPool, QTimer
 from PySide6.QtWidgets import (
     QScrollArea,
     QSplitter,
@@ -24,22 +14,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..comparison_worker import ComparisonThread
 from ..widgets.output_panel import OutputPanel
 from ..widgets.progress_panel import ProgressPanel
-from ..workers import Worker
 
 logger = logging.getLogger("prefixopt.gui.tab")
 
 
 class BaseOperationTab(QWidget):
     """Common scaffold and worker lifecycle for operation tabs."""
-
-    # Initial splitter ratios (controls vs output) as percentages.
-    _CONTROL_INITIAL_RATIO = 95
-    _OUTPUT_INITIAL_RATIO = 5
-    # Ratios applied after the first successful result.
-    _CONTROL_RESULT_RATIO = 40
-    _OUTPUT_RESULT_RATIO = 60
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         """Initialise the component."""
@@ -58,15 +41,12 @@ class BaseOperationTab(QWidget):
         self.scroll_area.setWidget(self.control_widget)
 
         self.progress_panel = ProgressPanel()
-        # Default output panel; tabs can replace it via _setup_splitter.
+        # Default output; report-based tabs replace it in their own layouts.
         self.output_panel = OutputPanel()
 
-        # All background work shares the process-wide thread pool.
-        self.threadpool = QThreadPool.globalInstance()
         self.splitter: Optional[QSplitter] = None
-        self._result_received = False
         self._is_running = False
-        self._current_worker: Optional[Worker] = None
+        self._current_worker: Optional[ComparisonThread] = None
 
         self.progress_panel.cancel_button.clicked.connect(
             self._cancel_current_worker
@@ -83,49 +63,6 @@ class BaseOperationTab(QWidget):
     def _on_error_cleanup(self) -> None:
         """Hook for subclasses to reset state after an error."""
         pass
-
-    def _setup_splitter(self, output_widget: QWidget) -> None:
-        """Create the vertical splitter between controls and output.
-
-        Called by subclasses at the end of their UI construction.
-        """
-        self.splitter = QSplitter(Qt.Vertical)
-        # Prevent the user from completely hiding a pane.
-        self.splitter.setChildrenCollapsible(False)
-        self.splitter.addWidget(self.scroll_area)
-        self.splitter.addWidget(output_widget)
-
-        self.splitter.setStretchFactor(0, self._CONTROL_INITIAL_RATIO)
-        self.splitter.setStretchFactor(1, self._OUTPUT_INITIAL_RATIO)
-
-        self.root_layout.addWidget(self.splitter)
-        self.root_layout.addWidget(self.progress_panel)
-
-        # Defer size application until the widget has been laid out.
-        QTimer.singleShot(0, self._apply_initial_sizes)
-
-    def _apply_initial_sizes(self) -> None:
-        """Apply the initial controls-heavy splitter ratio."""
-        if self.splitter is None:
-            return
-        total = self.splitter.height()
-        if total <= 0:
-            return
-        control_height = int(total * self._CONTROL_INITIAL_RATIO / 100)
-        output_height = total - control_height
-        self.splitter.setSizes([control_height, output_height])
-
-    def _expand_output(self) -> None:
-        """Give the output pane more room after the first result arrives."""
-        if self._result_received or self.splitter is None:
-            return
-        self._result_received = True
-        total = self.splitter.height()
-        if total <= 0:
-            return
-        control_height = int(total * self._CONTROL_RESULT_RATIO / 100)
-        output_height = total - control_height
-        self.splitter.setSizes([control_height, output_height])
 
     def _set_running_state(self, status_text: str) -> bool:
         """Disable controls and show the busy indicator.
@@ -147,49 +84,17 @@ class BaseOperationTab(QWidget):
         self.control_widget.setEnabled(True)
         self.progress_panel.set_busy(False)
 
-    def _start_worker(self, worker: Worker, status_text: str) -> bool:
-        """Connect standard signals and start ``worker`` on the thread pool."""
-        if not self._set_running_state(status_text):
-            return False
-        self._current_worker = worker
-        worker.signals.cancelled.connect(self._on_worker_cancelled)
-        worker.signals.finished.connect(self._on_worker_finished)
-        self.threadpool.start(worker)
-        return True
-
-    def _cancel_current_worker(self) -> None:
-        """Request cooperative cancellation of the running worker."""
-        if self._current_worker is None or not self._is_running:
-            return
-        worker = self._current_worker
-        worker.cancel()
-        # Unlock the UI immediately; results from this worker are ignored.
-        self.progress_panel.set_state("Cancelled", "Cancelled")
-        self._restore_idle_state()
-
     def _on_worker_cancelled(self) -> None:
         """Update the status when the worker is cancelled."""
         self.progress_panel.set_state("Cancelled", "Cancelled")
 
     def _on_worker_finished(self) -> None:
-        # Restore idle state only if we're still marked as running (a manual
-        # cancel already restores it).
         """Restore the idle state once the worker finishes, if still running."""
         if self._is_running:
             self._restore_idle_state()
         # Release the finished worker (and its captured result) so large
         # intermediate lists don't linger until the next run.
         self._current_worker = None
-
-    def _graceful_shutdown(self) -> None:
-        """Cancel active work and wait briefly for the pool to finish.
-
-        Called when the tab/window is closing to avoid tearing down Qt while
-        a worker is still emitting signals.
-        """
-        if self._current_worker is not None and self._is_running:
-            self._current_worker.cancel()
-        self.threadpool.waitForDone(3000)
 
     def _on_error(self, error_msg: str) -> None:
         """Display a worker's error in the output panel.
@@ -273,10 +178,6 @@ class BaseOperationTab(QWidget):
         """Click the output panel's Copy button."""
         if hasattr(self.output_panel, "copy_button"):
             self.output_panel.copy_button.click()
-
-    def get_splitter_widget(self) -> Optional[QSplitter]:
-        """Return the tab's main splitter (used for persistence)."""
-        return getattr(self, "splitter", None)
 
     def get_split_output_panel(self):
         """Return a SplitOutputPanel if the tab uses one, else None."""

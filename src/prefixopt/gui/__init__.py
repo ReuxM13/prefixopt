@@ -11,7 +11,7 @@ Submodule overview:
     services.py         - bridges the core algorithms to GUI operations.
     output_formatter.py - turns result networks/models into display text.
     settings_manager.py - persistent UI settings (QSettings wrapper).
-    workers.py          - QRunnable-based background tasks.
+    comparison_worker.py - cancellable QThread tasks used by tabs and exports.
     tabs/               - one QWidget per operation (optimize, merge, ...).
     widgets/            - reusable composite widgets (input/output panels).
 

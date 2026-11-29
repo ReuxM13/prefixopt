@@ -1,7 +1,7 @@
 """
 QApplication bootstrap for the desktop GUI.
 
-Responsibilities: apply the dark/light stylesheet, set application metadata,
+Responsibilities: apply the Matrix stylesheet, set application metadata,
 create the :class:`MainWindow`, wire up global keyboard shortcuts and run the
 Qt event loop. The :func:`run_gui` function is called by the ``prefixopt gui``
 CLI command.
@@ -42,8 +42,7 @@ def _apply_dark_palette(app: QApplication) -> None:
     app.setPalette(palette)
 
 
-def _build_stylesheet(dark: bool = True) -> str:
-    # The old argument is accepted for callers; Matrix is the sole supported theme.
+def _build_stylesheet() -> str:
     c = MATRIX
 
     return f"""

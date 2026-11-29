@@ -20,14 +20,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..comparison_worker import ComparisonThread as Worker
+from ..comparison_worker import ComparisonThread
 from ..list_processing import run_list_operation
 from ..models import OptimizeResult
 from ..services import run_add
 from ..widgets.comment_options import CommentAnnotationMixin
 from ..widgets.input_panel import InputPanel
 from ..widgets.prefix_input_widget import PrefixInputWidget
-from ..widgets.workspace_options import WorkspaceOptions as OptionsGroup
+from ..widgets.workspace_options import WorkspaceOptions
 from .workspace_operation_tab import WorkspaceOperationTab
 
 
@@ -87,7 +87,7 @@ class OptimizeTab(WorkspaceOperationTab, CommentAnnotationMixin):
             text_placeholder="Paste prefixes here...",
         )
 
-        self.split_options = OptionsGroup("Split targets")
+        self.split_options = WorkspaceOptions("Split targets")
         split_form = QFormLayout()
         self.split_ipv4 = QSpinBox()
         self.split_ipv4.setRange(0, 32)
@@ -105,7 +105,7 @@ class OptimizeTab(WorkspaceOperationTab, CommentAnnotationMixin):
         split_form.addRow("IPv6 target:", self.split_ipv6)
         self.split_options.add_layout(split_form)
 
-        options = OptionsGroup("Options")
+        options = WorkspaceOptions("Options")
 
         self.opt_ipv4_only = QCheckBox("IPv4 only")
         self.opt_ipv4_only.setToolTip(
@@ -208,7 +208,7 @@ class OptimizeTab(WorkspaceOperationTab, CommentAnnotationMixin):
             placeholder="e.g. 10.0.0.1/32",
         )
 
-        options = OptionsGroup("Options")
+        options = WorkspaceOptions("Options")
 
         self.add_keep_comments = QCheckBox("Keep comments")
         self.add_keep_comments.setToolTip(
@@ -386,7 +386,7 @@ class OptimizeTab(WorkspaceOperationTab, CommentAnnotationMixin):
             self.progress_panel.set_state("Error", "Error")
             return
 
-        worker = Worker(
+        worker = ComparisonThread(
             run_list_operation,
             source,
             output_format,
@@ -402,7 +402,7 @@ class OptimizeTab(WorkspaceOperationTab, CommentAnnotationMixin):
         )
         worker.kwargs["cancelled"] = worker.is_cancelled
         self._connect_result(worker, self._render_result)
-        worker.signals.error.connect(self._on_error)
+        worker.error.connect(self._on_error)
         self._start_worker(worker, f"Running {self.list_operation.currentText()}…")
 
     def _run_add(self) -> None:
@@ -424,7 +424,7 @@ class OptimizeTab(WorkspaceOperationTab, CommentAnnotationMixin):
             self.progress_panel.set_state("Error", "Error")
             return
 
-        worker = Worker(
+        worker = ComparisonThread(
             run_add,
             source,
             new_prefix,
@@ -435,11 +435,10 @@ class OptimizeTab(WorkspaceOperationTab, CommentAnnotationMixin):
             self.opt_strict.isChecked(),
         )
         self._connect_result(worker, self._render_result)
-        worker.signals.error.connect(self._on_error)
+        worker.error.connect(self._on_error)
         self._start_worker(worker, "Adding prefix...")
 
     def _render_result(self, result: OptimizeResult) -> None:
-        self._expand_output()
         self.output_panel.set_text(result.formatted_text, preserve_markup=True)
         self.progress_panel.set_status(
             f"Done. Input: {result.input_count}, "

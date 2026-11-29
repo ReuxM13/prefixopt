@@ -72,14 +72,20 @@ class PrefixHighlighter(QObject):
             selections.append(selection)
 
         block = editor.cursorForPosition(QPoint(0, 0)).block()
-        end = editor.cursorForPosition(QPoint(0, editor.viewport().height())).block().blockNumber()
+        # Keep the viewport boundary separate from character offsets yielded
+        # by the token lexer; reusing it would stop after the first row once
+        # the document's block number exceeds a token's length.
+        last_visible_block = editor.cursorForPosition(
+            QPoint(0, editor.viewport().height())
+        ).block().blockNumber()
         inspected = 0
-        while block.isValid() and block.blockNumber() <= end and inspected < 160 and len(selections) < 2000:
+        while (block.isValid() and block.blockNumber() <= last_visible_block
+               and inspected < 160 and len(selections) < 2000):
             text = block.text()[:4096]
             content, sep, comment = text.partition('#')
             if sep:
                 decorate(block, len(content), len(comment) + 1, MATRIX['comment'])
-            for start, end, token in iter_network_tokens(content):
+            for token_start, token_end, token in iter_network_tokens(content):
                 if len(selections) >= 1998:
                     break
                 try:
@@ -91,11 +97,11 @@ class PrefixHighlighter(QObject):
                     valid = False
                 if valid:
                     if '/' in token:
-                        slash = content.find('/', start, end)
+                        slash = content.find('/', token_start, token_end)
                         if slash >= 0:
-                            decorate(block, slash, end - slash, MATRIX['mask'])
+                            decorate(block, slash, token_end - slash, MATRIX['mask'])
                 else:
-                    decorate(block, start, end - start, error=True)
+                    decorate(block, token_start, token_end - token_start, error=True)
                     errors.add(block.blockNumber())
                     hints[block.blockNumber()] = f"Invalid IP/CIDR: {token[:80]}"
             inspected += 1

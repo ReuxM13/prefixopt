@@ -545,13 +545,13 @@ class ComparisonPanel(QWidget):
             fn, *args, parent=self, cancelled=self._cancel.is_set
         )
         if kind != "page":
-            self._worker.kwargs["status"] = self._worker.signals.status.emit
+            self._worker.kwargs["status"] = self._worker.status.emit
         self._generation += 1
         receiver = _TaskReceiver(self, self._generation)
-        self._worker.signals.result.connect(receiver.result, Qt.QueuedConnection)
-        self._worker.signals.error.connect(receiver.error, Qt.QueuedConnection)
-        self._worker.signals.status.connect(receiver.status, Qt.QueuedConnection)
-        self._worker.signals.finished.connect(receiver.finished, Qt.QueuedConnection)
+        self._worker.result.connect(receiver.result, Qt.QueuedConnection)
+        self._worker.error.connect(receiver.error, Qt.QueuedConnection)
+        self._worker.status.connect(receiver.status, Qt.QueuedConnection)
+        self._worker.finished.connect(receiver.finished, Qt.QueuedConnection)
         self.status.setText(
             "Loading page…"
             if kind == "page"

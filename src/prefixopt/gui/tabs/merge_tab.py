@@ -16,13 +16,13 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
-from ..comparison_worker import ComparisonThread as Worker
+from ..comparison_worker import ComparisonThread
 from ..models import MergeResult
 from ..services import run_merge
 from ..widgets.comment_options import CommentAnnotationMixin
 from ..widgets.input_panel import InputPanel
 from ..widgets.merge_panel import MergePanel
-from ..widgets.workspace_options import WorkspaceOptions as OptionsGroup
+from ..widgets.workspace_options import WorkspaceOptions
 from .workspace_operation_tab import WorkspaceOperationTab
 
 
@@ -72,7 +72,7 @@ class MergeTab(WorkspaceOperationTab, CommentAnnotationMixin):
         self.control_layout.addLayout(swap_row)
         self.control_layout.addWidget(self.input_b)
 
-        options = OptionsGroup("Merge options")
+        options = WorkspaceOptions("Merge options")
         self.keep_comments = QCheckBox("Keep comments")
         self.keep_comments.setToolTip(
             "Preserve line comments (#). Disables aggregation and CSV output"
@@ -182,7 +182,7 @@ class MergeTab(WorkspaceOperationTab, CommentAnnotationMixin):
             return
 
         self.merge_panel.clear_audit()
-        worker = Worker(
+        worker = ComparisonThread(
             run_merge,
             source1,
             source2,
@@ -193,12 +193,11 @@ class MergeTab(WorkspaceOperationTab, CommentAnnotationMixin):
             strict,
         )
         self._connect_result(worker, self._on_merge_result)
-        worker.signals.error.connect(self._on_error)
+        worker.error.connect(self._on_error)
         self._start_worker(worker, "Merging...")
 
     def _on_merge_result(self, result: MergeResult) -> None:
         """Handle the merge result event."""
-        self._expand_output()
         self.output_panel.set_text(result.formatted_text, preserve_markup=True)
         self.merge_panel.set_result(result)
         self.progress_panel.set_status(
@@ -207,7 +206,6 @@ class MergeTab(WorkspaceOperationTab, CommentAnnotationMixin):
         # The large intermediate list is no longer needed once the text is
         # displayed; drop it so the garbage collector can free the networks.
         result.commented_prefixes.clear()
-
 
     def _on_error_cleanup(self):
         self.merge_panel.clear_audit()

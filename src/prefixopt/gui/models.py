@@ -9,7 +9,7 @@ type-friendly and easy to test.
 """
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 from ..core.ip_utils import IPNet
 from .merge_audit import MergeAudit
@@ -51,77 +51,15 @@ class MergeResult:
 
     audit: Optional[MergeAudit] = None
 
-@dataclass
-class IntersectReport:
-    """Structured result of a two-source intersection analysis."""
-
-    exact_matches: List[IPNet] = field(default_factory=list)
-    # Each item: (subnet, supernet, source_of_subnet, source_of_supernet).
-    partial_overlaps: List[Tuple[IPNet, IPNet, str, str]] = field(
-        default_factory=list
-    )
-    volume1: int = 0
-    volume2: int = 0
-    volume_intersection: int = 0
-    coverage1: float = 0.0
-    coverage2: float = 0.0
-    all_a_in_b: bool = False
-    all_b_in_a: bool = False
-    # True when only one source was supplied (self-intersection mode).
-    self_mode: bool = False
-    overlap_count: int = 0
-    name1: str = ""
-    name2: str = ""
-    # Prefixes to list in the "common prefixes" output panel.
-    all_results: List[IPNet] = field(default_factory=list)
-
 
 @dataclass
-class PairwiseExact:
-    """Exact matches shared by two sources in a multi-intersection report."""
+class SelfOverlapResult:
+    """Bounded pair preview and complete participants for one-source Intersect."""
 
-    name_a: str = ""
-    name_b: str = ""
+    pairs: List[Tuple[IPNet, IPNet]] = field(default_factory=list)  # subnet, parent
     prefixes: List[IPNet] = field(default_factory=list)
-
-
-@dataclass
-class PairwisePartial:
-    """A partial overlap between two sources in a multi-intersection report."""
-
-    subnet: IPNet = field(default_factory=lambda: None)
-    supernet: IPNet = field(default_factory=lambda: None)
-    source_subnet: str = ""
-    source_supernet: str = ""
-
-
-@dataclass
-class MultiIntersectReport:
-    """Result of analysing three or more sources together."""
-
-    # All unique prefixes across sources.
-    common_prefixes: List[IPNet] = field(default_factory=list)
-    # Maps str(prefix) -> indices of sources containing it.
-    presence_map: Dict[str, List[int]] = field(default_factory=dict)
-    volumes: List[int] = field(default_factory=list)
-    intersection_volume: int = 0
-    source_names: List[str] = field(default_factory=list)
-    source_count: int = 0
-    # Prefixes present in at least two sources (the matrix subset).
-    filtered_prefixes: List[IPNet] = field(default_factory=list)
-    pairwise_exact: List[PairwiseExact] = field(default_factory=list)
-    pairwise_partial: List[PairwisePartial] = field(default_factory=list)
-    output_prefixes: List[IPNet] = field(default_factory=list)
-    filtered_unique_ips: int = 0
-
-
-@dataclass
-class DiffReport:
-    """Added/removed/unchanged sets from a semantic diff."""
-
-    added: List[IPNet] = field(default_factory=list)
-    removed: List[IPNet] = field(default_factory=list)
-    unchanged: List[IPNet] = field(default_factory=list)
+    overlap_count: int = 0
+    name: str = ""
 
 
 @dataclass
@@ -131,15 +69,6 @@ class ExcludeResult:
     prefixes: List[IPNet] = field(default_factory=list)
     commented_prefixes: List[Tuple[IPNet, str]] = field(default_factory=list)
     keep_comments: bool = False
-    total_count: int = 0
-    formatted_text: str = ""
-
-
-@dataclass
-class SplitResult:
-    """Result of splitting networks into smaller subnets."""
-
-    subnets: List[IPNet] = field(default_factory=list)
     total_count: int = 0
     formatted_text: str = ""
 

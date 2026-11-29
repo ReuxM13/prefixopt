@@ -168,13 +168,6 @@ class MainWindow(QMainWindow):
 
     def _save_splitters(self) -> None:
         for key, tab in self._tab_widgets.items():
-            main_splitter = tab.get_splitter_widget()
-            if main_splitter is not None:
-                self._settings.save_splitter_sizes(
-                    f"{key}/main",
-                    main_splitter.sizes(),
-                )
-
             split_output = tab.get_split_output_panel()
             if split_output is not None:
                 nested_splitter = split_output.get_nested_splitter()
@@ -187,12 +180,6 @@ class MainWindow(QMainWindow):
 
     def _restore_splitters(self) -> None:
         for key, tab in self._tab_widgets.items():
-            main_splitter = tab.get_splitter_widget()
-            if main_splitter is not None:
-                sizes = self._settings.load_splitter_sizes(f"{key}/main")
-                if len(sizes) >= 2:
-                    main_splitter.setSizes(sizes)
-
             split_output = tab.get_split_output_panel()
             if split_output is not None:
                 nested_splitter = split_output.get_nested_splitter()

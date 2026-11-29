@@ -7,7 +7,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
-def application_directory():
+def application_directory() -> Path:
+    """Frozen executable, checkout root, or installed launcher directory.
+
+    Never silently fall back to the working directory or system temp.
+    """
     if getattr(sys, 'frozen', False):
         return Path(sys.executable).resolve().parent
     for parent in Path(__file__).resolve().parents:

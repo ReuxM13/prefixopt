@@ -402,14 +402,3 @@ def check(target: str, source: InputSource) -> List[IPNet]:
                 containing.append(net)
 
     return containing
-
-
-def merge_with_comments(
-    file1: Union[str, Path],
-    file2: Union[str, Path],
-) -> List[Tuple[IPNet, str]]:
-    """Legacy helper kept for backward compatibility.
-
-    Equivalent to ``merge(file1, file2, keep_comments=True)``.
-    """
-    return merge(file1, file2, keep_comments=True)

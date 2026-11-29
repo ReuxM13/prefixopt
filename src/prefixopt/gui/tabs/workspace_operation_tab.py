@@ -344,10 +344,6 @@ class WorkspaceOperationTab(BaseOperationTab):
         if self._workspace_ready:
             self._adapt_workspace()
 
-    def _expand_output(self):
-        # Never change the user's divider when results arrive.
-        self._result_received = True
-
     def _connect_result(self, worker, handler):
         worker._workspace_result_handler = handler
         worker.result.connect(self._on_task_result, Qt.QueuedConnection)
@@ -452,10 +448,6 @@ class WorkspaceOperationTab(BaseOperationTab):
     def trigger_save(self):
         if self._has_result and not self._stale and not self._is_running:
             self._export_panel.save_button.click()
-
-    def get_splitter_widget(self):
-        # Legacy vertical percentages must not be applied horizontally.
-        return None
 
     def _save_workspace_settings(self, state):
         self._remember_sidebar()

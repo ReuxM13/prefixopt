@@ -155,27 +155,6 @@ def annotate_networks(
     return [(net, annotation) for net in networks]
 
 
-def annotate_commented_networks(
-    items: Iterable[Tuple[IPNet, str]],
-    append_comment: Optional[str],
-    keep_existing: bool = False,
-) -> List[Tuple[IPNet, str]]:
-    """Map :func:`apply_append_comment` over a stream of ``(network, comment)``.
-
-    Args:
-        items:           Stream of prefix/comment pairs.
-        append_comment:  New comment to apply.
-        keep_existing:   Whether old comments should be retained.
-
-    Returns:
-        A materialised list of pairs with updated comments.
-    """
-    return [
-        (net, apply_append_comment(comment, append_comment, keep_existing))
-        for net, comment in items
-    ]
-
-
 class CommentIndex:
     """Most-specific nonempty parent comment, independent of source order.
 

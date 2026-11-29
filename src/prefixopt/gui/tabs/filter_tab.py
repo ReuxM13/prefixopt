@@ -16,12 +16,12 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
-from ..comparison_worker import ComparisonThread as Worker
+from ..comparison_worker import ComparisonThread
 from ..models import FilterResult
 from ..services import run_filter
 from ..widgets.comment_options import CommentAnnotationMixin
 from ..widgets.input_panel import InputPanel
-from ..widgets.workspace_options import WorkspaceOptions as OptionsGroup
+from ..widgets.workspace_options import WorkspaceOptions
 from .workspace_operation_tab import WorkspaceOperationTab
 
 
@@ -52,7 +52,7 @@ class FilterTab(WorkspaceOperationTab, CommentAnnotationMixin):
         )
         self.control_layout.addWidget(self.input_panel)
 
-        options = OptionsGroup("Filter options")
+        options = WorkspaceOptions("Filter options")
         self.no_private = QCheckBox("Exclude private (RFC 1918, ULA)")
         self.no_private.setToolTip(
             "Remove RFC 1918 (IPv4) and ULA (IPv6) addresses"
@@ -169,7 +169,7 @@ class FilterTab(WorkspaceOperationTab, CommentAnnotationMixin):
             self.progress_panel.set_state("Error", "Error")
             return
 
-        worker = Worker(
+        worker = ComparisonThread(
             run_filter,
             source,
             fmt,
@@ -185,12 +185,11 @@ class FilterTab(WorkspaceOperationTab, CommentAnnotationMixin):
             self.strict.isChecked(),
         )
         self._connect_result(worker, self._on_filter_result)
-        worker.signals.error.connect(self._on_error)
+        worker.error.connect(self._on_error)
         self._start_worker(worker, "Running filter...")
 
     def _on_filter_result(self, result: FilterResult) -> None:
         """Handle the filter result event."""
-        self._expand_output()
         self.output_panel.set_text(result.formatted_text, preserve_markup=True)
         remaining = result.original_count - result.removed_count
         self.progress_panel.set_status(

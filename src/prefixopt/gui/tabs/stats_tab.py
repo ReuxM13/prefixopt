@@ -6,7 +6,6 @@ duplicates) in an HTML report.
 
 from typing import Any
 
-from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
@@ -14,7 +13,7 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
-from ..comparison_worker import ComparisonThread as Worker
+from ..comparison_worker import ComparisonThread
 from ..models import StatsResult
 from ..output_formatter import format_statistics
 from ..services import run_stats
@@ -109,15 +108,6 @@ class StatsTab(WorkspaceOperationTab):
         self.input_panel.source_changed.connect(self._update_state)
         self._update_state()
 
-    def _is_dark_theme(self) -> bool:
-        bg = self.palette().color(QPalette.ColorRole.Window)
-        luminance = (
-            0.299 * bg.redF()
-            + 0.587 * bg.greenF()
-            + 0.114 * bg.blueF()
-        )
-        return luminance < 0.5
-
     def _build_html(self, result: StatsResult) -> str:
         from ..theme import MATRIX
         c = {"text": MATRIX['text'], "bg": MATRIX['bg'], "heading": MATRIX['mask'],
@@ -204,14 +194,13 @@ class StatsTab(WorkspaceOperationTab):
         if source is None:
             return
 
-        worker = Worker(run_stats, source)
+        worker = ComparisonThread(run_stats, source)
         self._connect_result(worker, self._on_stats_result)
-        worker.signals.error.connect(self._on_error)
+        worker.error.connect(self._on_error)
         self._start_worker(worker, "Calculating stats...")
 
     def _on_stats_result(self, result: StatsResult) -> None:
         """Handle the stats result event."""
-        self._expand_output()
         self.output_panel.set_html(self._build_html(result), full_text=result.formatted_text or format_statistics(result))
         self.progress_panel.set_status(
             f"Done. {result.original_prefix_count:,} prefixes analyzed"
