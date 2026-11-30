@@ -4,7 +4,7 @@ Normal inputs retain the native editor. Large paste is intercepted *before*
 Qt constructs a block per source line. Copy/cut/find/selection use global
 positions, never a truncated preview. No temporary source files are used.
 """
-from PySide6.QtCore import QMimeData, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QTextCursor
 from PySide6.QtWidgets import QApplication, QMenu, QScrollBar
 
@@ -13,6 +13,7 @@ from .text_buffer import TextBuffer, plain_text
 LARGE_LINES = 20_000
 LARGE_CHARS = 1_000_000
 VIEW_LINES = 200
+VIEW_CHARS = 64 * 1024
 
 
 def _large(text):
@@ -35,6 +36,13 @@ class VirtualTextMixin:
         self._page_line = 0
         self._page_snapshot = ''
         self._anchor = self._position = 0
+        self._column_line = -1
+        self._column_offset = 0
+        self._long_line = False
+        self._column_scroll = QScrollBar(Qt.Horizontal, self)
+        self._column_scroll.hide()
+        self._column_scroll.setToolTip('Long line: scroll through the COMPLETE line. Copy/Save always include the complete source.')
+        self._column_scroll.valueChanged.connect(self._scroll_column)
         self._native_scroll = super().verticalScrollBar()
         self._source_scroll = QScrollBar(Qt.Vertical, self)
         self._source_scroll.hide()
@@ -58,7 +66,7 @@ class VirtualTextMixin:
 
     def has_source_text(self):
         if self._buffer is not None:
-            return bool(self._buffer.text and not self._buffer.text.isspace())
+            return bool(len(self._buffer) and not self._buffer.isspace())
         return not self.document().isEmpty() and not super().toPlainText().isspace()
 
     def setPlainText(self, text):
@@ -66,11 +74,16 @@ class VirtualTextMixin:
         if _large(text):
             self._buffer = TextBuffer(text)
             self._anchor = self._position = 0
+            self._column_offset = 0
+            self._column_line = -1
             self._render(0)
             self.textChanged.emit()
         else:
             self._buffer = None
             self._source_scroll.hide()
+            self._column_scroll.hide()
+            self._long_line = False
+            self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
             self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
             self.setUndoRedoEnabled(True)
             super().setPlainText(text)
@@ -93,7 +106,14 @@ class VirtualTextMixin:
         if not hasattr(self, '_source_scroll'):
             return
         width = self._source_scroll.sizeHint().width() if self._buffer is not None else 0
-        self.setViewportMargins(self.gutter_width(), 0, width, 0)
+        height = self._column_scroll.sizeHint().height() if self._buffer is not None and self._long_line else 0
+        self.setViewportMargins(self.gutter_width(), 0, width, height)
+        self._column_scroll.setVisible(bool(height))
+        if height:
+            rect = self.contentsRect()
+            self._column_scroll.setGeometry(self.gutter_width(), rect.bottom() - height + 1,
+                                            max(0, rect.width() - self.gutter_width() - width), height)
+            self._column_scroll.raise_()
         if width:
             rect = self.contentsRect()
             self._source_scroll.setGeometry(rect.right() - width + 1, rect.top(), width, rect.height())
@@ -107,7 +127,12 @@ class VirtualTextMixin:
     def _set_source_range(self):
         if self._buffer is not None:
             blocked = self._source_scroll.blockSignals(True)
-            self._source_scroll.setRange(0, max(0, self._buffer.lines - self._visible_lines()))
+            # A character-bounded page can contain fewer rows than the
+            # viewport. Keep following physical lines scroll-reachable even
+            # when the entire source has fewer rows than the screen.
+            rendered = self._page_snapshot.count('\n') + 1
+            visible = min(self._visible_lines(), rendered)
+            self._source_scroll.setRange(0, max(0, self._buffer.lines - visible))
             self._source_scroll.setPageStep(self._visible_lines())
             self._source_scroll.blockSignals(blocked)
 
@@ -117,10 +142,32 @@ class VirtualTextMixin:
         line = max(0, min(line, self._buffer.lines - 1))
         start = self._buffer.position(line)
         end = (self._buffer.position(line + VIEW_LINES) if line + VIEW_LINES < self._buffer.lines
-               else len(self._buffer.text))
-        # Keep complete rows: a very long physical line must retain normal
-        # native horizontal scrolling, rather than a silently cut substring.
-        page = self._buffer.text[start:end]
+               else len(self._buffer))
+        physical_end = self._buffer.find('\n', start)
+        if physical_end < 0:
+            physical_end = len(self._buffer)
+        self._long_line = physical_end - start > VIEW_CHARS
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff if self._long_line else Qt.ScrollBarAsNeeded)
+        if self._long_line:
+            if self._column_line != line:
+                self._column_offset = 0
+            self._column_line = line
+            maximum = max(0, physical_end - start - VIEW_CHARS)
+            self._column_offset = max(0, min(self._column_offset, maximum))
+            blocked_column = self._column_scroll.blockSignals(True)
+            self._column_scroll.setRange(0, maximum)
+            self._column_scroll.setPageStep(VIEW_CHARS // 2)
+            self._column_scroll.setSingleStep(80)
+            self._column_scroll.setValue(self._column_offset)
+            self._column_scroll.blockSignals(blocked_column)
+            start += self._column_offset
+            end = min(physical_end, start + VIEW_CHARS)
+        elif end - start > VIEW_CHARS:
+            # Stop on a complete row when possible; giant rows have their own
+            # horizontal source window instead of an unbounded Qt block.
+            cut = self._buffer.rfind('\n', start, start + VIEW_CHARS)
+            end = cut + 1 if cut >= start else min(end, start + VIEW_CHARS)
+        page = self._buffer.slice(start, end)
         blocked = self.blockSignals(True)
         self._loading_view = True
         try:
@@ -146,6 +193,11 @@ class VirtualTextMixin:
         decorator = getattr(self, 'syntax_decorator', None)
         if decorator:
             decorator.schedule()
+
+    def _scroll_column(self, column):
+        if self._buffer is not None and not self._loading_view:
+            self._column_offset = column
+            self._render(self._column_line)
 
     def _scroll_source(self, line):
         if not self._loading_view and self._buffer is not None:
@@ -181,13 +233,26 @@ class VirtualTextMixin:
         self._set_source_range()
 
     def _goto(self, position, select=False):
-        self._position = max(0, min(position, len(self._buffer.text)))
+        self._position = max(0, min(position, len(self._buffer)))
         if not select:
             self._anchor = self._position
         line, _ = self._buffer.location(self._position)
         top = self._source_scroll.value()
         if not top <= line < top + self._visible_lines():
             top = max(0, line - self._visible_lines() // 2)
+        # Keep the global caret reachable even beyond the character window.
+        line_start = self._buffer.position(line)
+        line_end = self._buffer.find('\n', line_start)
+        if line_end < 0:
+            line_end = len(self._buffer)
+        if line_end - line_start > VIEW_CHARS:
+            top = line
+            column = self._position - line_start
+            if self._column_line != line or not self._column_offset <= column <= self._column_offset + VIEW_CHARS:
+                self._column_line = line
+                self._column_offset = max(0, column - VIEW_CHARS // 2)
+        elif not (self._page_start <= self._position <= self._page_start + len(self._page_snapshot)):
+            top = line
         self._render(top)
         self._loading_view = True
         try:
@@ -204,7 +269,7 @@ class VirtualTextMixin:
     def selectAll(self):
         if self._buffer is None:
             return super().selectAll()
-        self._anchor, self._position = 0, len(self._buffer.text)
+        self._anchor, self._position = 0, len(self._buffer)
         self._render(self._source_scroll.value())
         self._loading_view = True
         try:
@@ -217,7 +282,7 @@ class VirtualTextMixin:
             return super().copy()
         start, end = sorted((self._position, self._anchor))
         if start != end:
-            QApplication.clipboard().setText(self._buffer.text[start:end])
+            QApplication.clipboard().setText(self._buffer.slice(start, end))
 
     def cut(self):
         if self._buffer is None:
@@ -231,13 +296,19 @@ class VirtualTextMixin:
             self.insertFromMimeData(QApplication.clipboard().mimeData())
 
     def insertFromMimeData(self, source):
-        if self.isReadOnly() or not source.hasText():
-            return
-        text = plain_text(source.text())
+        if not self.isReadOnly() and source.hasText():
+            self.insertPlainText(plain_text(source.text()))
+
+    def insertPlainText(self, text):
+        # Programmatic insertPlainText remains legal on read-only widgets;
+        # only user-facing paste is gated by insertFromMimeData.
+        text = plain_text(text)
         if self._buffer is not None:
             self._replace_source_selection(text)
-        elif _large(text) or _large(super().toPlainText() + text):
-            old = super().toPlainText()
+            return
+        old = super().toPlainText()
+        if (_large(text) or len(old) + len(text) > LARGE_CHARS or
+                old.count('\n') + text.count('\n') >= LARGE_LINES):
             cursor = self.textCursor()
             start = _py_pos(old, cursor.selectionStart())
             end = _py_pos(old, cursor.selectionEnd())
@@ -245,21 +316,17 @@ class VirtualTextMixin:
             self._anchor, self._position = start, end
             self._replace_source_selection(text)
         else:
-            super().insertFromMimeData(source)
-
-    def insertPlainText(self, text):
-        if self._buffer is not None:
-            self._replace_source_selection(text)
-        elif _large(text):
-            mime = QMimeData(); mime.setText(text); self.insertFromMimeData(mime)
-        else:
             super().insertPlainText(text)
 
     def appendPlainText(self, text):
         if self._buffer is None:
-            return super().appendPlainText(text)
-        self._goto(len(self._buffer.text))
-        self._replace_source_selection(('\n' if self._buffer.text else '') + text)
+            old = super().toPlainText()
+            if not (_large(text) or len(old) + len(text) + 1 > LARGE_CHARS or
+                    old.count('\n') + text.count('\n') + 1 >= LARGE_LINES):
+                return super().appendPlainText(text)
+            self._buffer = TextBuffer(old)
+        self._goto(len(self._buffer))
+        self._replace_source_selection(('\n' if len(self._buffer) else '') + text)
 
     def undo(self):
         if self.isReadOnly():
@@ -300,16 +367,16 @@ class VirtualTextMixin:
                 delta *= self._visible_lines()
             target = max(0, min(line + delta, self._buffer.lines - 1))
             start = self._buffer.position(target)
-            end = self._buffer.text.find('\n', start)
-            self._goto(min(start + column, len(self._buffer.text) if end < 0 else end), shift)
+            end = self._buffer.find('\n', start)
+            self._goto(min(start + column, len(self._buffer) if end < 0 else end), shift)
         elif key in (Qt.Key_Home, Qt.Key_End):
             if ctrl:
-                target = 0 if key == Qt.Key_Home else len(self._buffer.text)
+                target = 0 if key == Qt.Key_Home else len(self._buffer)
             elif key == Qt.Key_Home:
                 target = self._buffer.position(line)
             else:
-                target = self._buffer.text.find('\n', pos)
-                if target < 0:target = len(self._buffer.text)
+                target = self._buffer.find('\n', pos)
+                if target < 0:target = len(self._buffer)
             self._goto(target, shift)
         elif key in (Qt.Key_Left, Qt.Key_Right) and ctrl:
             self._goto(self._word_position(pos, key == Qt.Key_Right), shift)
@@ -323,7 +390,7 @@ class VirtualTextMixin:
                 if ctrl:
                     self._anchor = self._word_position(pos, key == Qt.Key_Delete)
                 else:
-                    self._anchor = max(0, pos - 1) if key == Qt.Key_Backspace else min(len(self._buffer.text), pos + 1)
+                    self._anchor = max(0, pos - 1) if key == Qt.Key_Backspace else min(len(self._buffer), pos + 1)
             self._replace_source_selection('')
         elif key in (Qt.Key_Return, Qt.Key_Enter) and not self.isReadOnly():
             self._replace_source_selection('\n')
@@ -334,23 +401,32 @@ class VirtualTextMixin:
         return True
 
     def _word_position(self, pos, forward):
-        text = self._buffer.text
         def kind(char):
             return 0 if char.isspace() else 1 if char.isalnum() or char == '_' else 2
-        if forward:
-            if pos < len(text):
-                category = kind(text[pos])
-                while pos < len(text) and kind(text[pos]) == category:
+        category = None
+        phase = 'same' if forward else 'spaces'
+        for char in self._buffer.iter_chars(pos, forward):
+            value = kind(char)
+            if forward:
+                if category is None:
+                    category = value
+                if phase == 'same' and value == category:
                     pos += 1
-            while pos < len(text) and text[pos].isspace():
-                pos += 1
-        else:
-            while pos and text[pos - 1].isspace():
+                    continue
+                phase = 'spaces'
+                if value == 0:
+                    pos += 1
+                    continue
+                break
+            if phase == 'spaces' and value == 0:
                 pos -= 1
-            if pos:
-                category = kind(text[pos - 1])
-                while pos and kind(text[pos - 1]) == category:
-                    pos -= 1
+                continue
+            phase = 'same'
+            if category is None:
+                category = value
+            if value != category:
+                break
+            pos -= 1
         return pos
 
     def mousePressEvent(self, event):
@@ -398,7 +474,7 @@ class VirtualTextMixin:
     def find_source(self, needle):
         if self._buffer is None:
             return None
-        text = self._buffer.text
+        text = self._buffer
         found = text.find(needle, max(self._position, self._anchor))
         if found < 0:
             found = text.find(needle)

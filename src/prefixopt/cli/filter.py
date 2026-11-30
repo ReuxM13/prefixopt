@@ -11,6 +11,7 @@ and CSV is unavailable.
 """
 
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -19,13 +20,38 @@ import typer
 from ..comments import merge_comments, normalize_comment
 from ..core.operations.filter import filter_special
 from ..data.atomic_output import atomic_text_writer
+from ..data.text_output import text_spool, copy_text
 from ..data.file_reader import (
     read_networks,
     read_prefixes_with_comments,
     read_stream,
     read_stream_with_comments,
 )
-from .common import OutputFormat, console, error_console, handle_output
+from .common import OutputFormat, console, error_console
+
+
+class _InputReadError(RuntimeError):
+    """Keep input I/O failures distinct from the historical output diagnostic."""
+
+
+@contextmanager
+def _output_stream(destination, commented):
+    context = atomic_text_writer(destination) if destination else text_spool()
+    try:
+        with context as stream:
+            yield stream
+    except OSError as exc:
+        if commented:
+            raise
+        error_console.print(f"[red]Error writing output: {exc}[/red]")
+        sys.exit(1)
+
+
+def _guard_input(source):
+    try:
+        yield from source
+    except OSError as exc:
+        raise _InputReadError(str(exc)) from exc
 
 
 def _filter_flags(bogons: bool, **flags: bool) -> dict[str, bool]:
@@ -154,49 +180,39 @@ def filter(
             error_console.print("[red]Error: No input provided.[/red]")
             sys.exit(1)
 
-        if commented_mode:
-            # Filter one (network, comment) pair at a time. We apply the filter
-            # per network rather than building a set to keep comments bound to
-            # their original prefixes.
-            items = []
-            original_count = 0
-            for net, comment in source:
+        # Preserve transactional stdout semantics: a bad final JSON item or
+        # strict line must not leak an otherwise valid prefix of the output.
+        # Stage only compact text for stdout (not IPNetwork graphs). Files are
+        # streamed directly into the existing atomic writer. No new temporary
+        # file dependency is introduced for piped/read-only installations.
+        original_count = remaining_count = 0
+        with _output_stream(output_file, commented_mode) as stream:
+            for item in _guard_input(source):
                 original_count += 1
-                filtered = list(filter_special([net], **flags))
-                if not filtered:
+                net, comment = item if commented_mode else (item, "")
+                if next(filter_special((net,), **flags), None) is None:
                     continue
-                if append_comment:
+                if commented_mode and append_comment:
                     base = comment if keep_existing_comments else ""
-                    comment = merge_comments(
-                        base, normalize_comment(append_comment)
-                    )
-                items.append((filtered[0], comment))
-
-            lines = []
-            for net, comment in items:
-                if comment:
-                    lines.append(f"{net} {comment}")
+                    comment = merge_comments(base, normalize_comment(append_comment))
+                if format == OutputFormat.csv:
+                    stream.write(("," if remaining_count else "") + str(net))
                 else:
-                    lines.append(str(net))
-            content = "\n".join(lines)
-            if content:
-                content += "\n"
-            removed_count = original_count - len(items)
-
-            if output_file:
-                with atomic_text_writer(output_file) as f:
-                    f.write(content)
-                console.print(
-                    f"[green]Saved {len(items)} prefixes to {output_file}[/green]"
-                )
+                    stream.write(str(net))
+                    if commented_mode and comment:
+                        stream.write(" " + comment)
+                    stream.write("\n")
+                remaining_count += 1
+            if format == OutputFormat.csv and remaining_count:
+                stream.write("\n")
+            if not output_file:
+                copy_text(stream, sys.stdout)
+        removed_count = original_count - remaining_count
+        if output_file:
+            if commented_mode:
+                console.print(f"[green]Saved {remaining_count} prefixes to {output_file}[/green]")
             else:
-                print(content, end="")
-        else:
-            all_prefixes = list(source)
-            original_count = len(all_prefixes)
-            filtered_list = list(filter_special(all_prefixes, **flags))
-            removed_count = original_count - len(filtered_list)
-            handle_output(filtered_list, format, output_file)
+                console.print(f"[green]Saved {remaining_count} prefixes to {output_file} ({format.value})[/green]")
 
         # Avoid polluting piped CSV output with a trailing status message.
         if output_file or (

@@ -69,16 +69,20 @@ def normalize_intervals(
     check_cancelled(cancelled)
     raw.sort()
     check_cancelled(cancelled)
-    result: List[Interval] = []
-    for i, (version, start, end) in enumerate(raw):
+    write = 0
+    for i, row in enumerate(raw):
         if i % 1024 == 0:
             check_cancelled(cancelled)
-        if result and result[-1][0] == version and start <= result[-1][2] + 1:
-            if end > result[-1][2]:
-                result[-1] = (version, result[-1][1], end)
+        version, start, end = row
+        if write and raw[write - 1][0] == version and start <= raw[write - 1][2] + 1:
+            if end > raw[write - 1][2]:
+                raw[write - 1] = (version, raw[write - 1][1], end)
         else:
-            result.append((version, start, end))
-    return result
+            raw[write] = row
+            write += 1
+    del raw[write:]
+    check_cancelled(cancelled)
+    return raw
 
 
 def _events(intervals: Iterable[Interval], bit: int) -> Iterator[Tuple[int, int, int]]:
@@ -89,7 +93,7 @@ def _events(intervals: Iterable[Interval], bit: int) -> Iterator[Tuple[int, int,
 
 
 def partition_sources(
-    sources: List[List[Interval]],
+    sources: Iterable[Iterable[Interval]],
     cancelled: CancelCheck = None,
 ) -> Iterator[Segment]:
     """O(P log K) boundary sweep, with O(K) heap space (normalized inputs)."""

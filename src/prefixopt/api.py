@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, Tuple, Union
 
 from .core.ip_counter import get_prefix_statistics
-from .core.ip_utils import IPNet, is_subnet_of, normalize_prefix
+from .core.ip_utils import IPNet, is_subnet_of, normalize_prefix, network_end
 from .core.operations.coverage import normalize_intervals
 from .core.operations.diff import calculate_diff
 from .core.operations.subnetter import split_network
@@ -194,11 +194,7 @@ def add(
             )
         return data
 
-    data_list = list(load(source))
-    if net not in data_list:
-        data_list.append(net)
-
-    return optimize(data_list)
+    return list(process_prefixes(itertools.chain(load(source), (net,))))
 
 
 def filter(
@@ -292,12 +288,14 @@ def intersect(source_a: InputSource, source_b: InputSource) -> List[IPNet]:
         for net in networks:
             intervals = rows[net.version]
             index = bisect_left(ends[net.version], int(net.network_address))
-            if index < len(intervals) and intervals[index][0] <= int(net.broadcast_address):
+            if index < len(intervals) and intervals[index][0] <= network_end(net):
                 yield net
 
     # The contract needs participants, not N*M pairs. Avoid materializing
     # quadratic pair sets for duplicate/nested feeds.
-    return optimize(list(participants(list_a, list_b)) + list(participants(list_b, list_a)))
+    result = process_prefixes(itertools.chain(participants(list_a, list_b), participants(list_b, list_a)))
+    del list_a, list_b
+    return list(result)
 
 
 def split(target: str, length: int) -> List[IPNet]:
@@ -320,6 +318,7 @@ def exclude(source: InputSource, target: InputSource) -> List[IPNet]:
     final_iter = process_prefixes(
         raw_result, sort=True, remove_nested=True, aggregate=True
     )
+    del raw_result
     return list(final_iter)
 
 
@@ -369,8 +368,7 @@ def diff(
 
 def stats(source: InputSource) -> Dict[str, Union[int, float]]:
     """Return a dictionary of summary statistics for a prefix list."""
-    data_list = list(load(source))
-    return get_prefix_statistics(data_list)
+    return get_prefix_statistics(load(source))
 
 
 def check(target: str, source: InputSource) -> List[IPNet]:

@@ -8,22 +8,18 @@ aggregate) over an iterable of networks.
 Design notes:
     * Filtering and version selection are done lazily via generators so that
       small operations don't pay to materialise huge inputs.
-    * Sorting, nested-removal and aggregation inevitably need the whole set in
-      memory, so they are deferred until actually requested.
-    * The function returns an *iterable* (sometimes a generator, sometimes a
-      list) - callers that need to reuse the result should wrap it in list().
+    * Global stages retain compact keys, not the complete graph of IPNetwork
+      objects. They are deferred until actually requested.
+    * The function returns an *iterable* (sometimes a generator, sometimes a compact
+      sequence) - callers that need to reuse the result should wrap it in list().
 """
 
 from typing import Iterable
 
 from .ip_utils import IPNet
 
-# Operations are imported with explicit aliases to avoid name clashes with the
-# boolean flags of this function (e.g. ``aggregate`` the flag vs. the function).
-from .operations import aggregate as aggregate_op
 from .operations import filter_special as filter_special_op
-from .operations import remove_nested as remove_nested_op
-from .operations import sort_networks as sort_networks_op
+from .packed import process_packed
 
 
 def process_prefixes(
@@ -98,30 +94,8 @@ def process_prefixes(
             exclude_unspecified=exclude_unspecified,
         )
 
-    # ---- Stage 2: global operations (require the data in memory) ----
-
-    # Tracks whether the data is currently in broadest-first sorted order,
-    # so downstream stages can skip redundant sorts.
-    is_sorted_broadest = False
-
-    if sort:
-        # sort_networks internally calls list() on the iterable.
-        current_data = sort_networks_op(current_data)
-        is_sorted_broadest = True
-
-    if remove_nested:
-        current_data = remove_nested_op(
-            current_data, assume_sorted=is_sorted_broadest
-        )
-        # remove_nested always returns a sorted list.
-        is_sorted_broadest = True
-
-    if aggregate:
-        # Aggregation needs sorted input; ensure it if previous stages were off.
-        if not is_sorted_broadest:
-            current_data = sort_networks_op(current_data)
-            is_sorted_broadest = True
-
-        current_data = aggregate_op(current_data)
-
+    # Global stages own compact numeric buffers. The return value remains a
+    # re-iterable of stdlib networks; public API wrappers materialize lists.
+    if sort or remove_nested or aggregate:
+        return process_packed(current_data, remove_nested=remove_nested, aggregate=aggregate)
     return current_data

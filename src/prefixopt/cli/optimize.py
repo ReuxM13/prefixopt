@@ -16,19 +16,20 @@ Both commands support two comment modes:
 
 import ipaddress
 import sys
+from itertools import chain
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
 import typer
 
 from ..comments import (
-    annotate_networks,
     apply_append_comment,
     normalize_comment,
 )
 from ..core.ip_utils import IPNet, normalize_prefix
 from ..core.pipeline import process_prefixes
 from ..data.atomic_output import atomic_text_writer
+from ..data.text_output import text_spool, copy_text
 from ..data.file_reader import (
     read_networks,
     read_prefixes_with_comments,
@@ -86,33 +87,27 @@ def _materialize_commented_prefixes(
     return result
 
 
-def _render_commented_prefixes(items: List[CommentedItem]) -> str:
-    """Render commented pairs into a newline-terminated text block."""
-    lines: List[str] = []
-    for net, comment in items:
-        if comment:
-            lines.append(f"{net} {comment}")
-        else:
-            lines.append(str(net))
-    return "\n".join(lines) + "\n"
-
-
 def _write_commented_output(
-    items: List[CommentedItem],
+    items: Iterable[CommentedItem],
     output_file: Optional[Path],
     success_message: str,
 ) -> None:
-    """Write commented output to a file or stdout and print a status line."""
-    content = _render_commented_prefixes(items)
+    """Stream files; validate complete stdout before publishing compact text."""
+    count = 0
+    context = atomic_text_writer(output_file) if output_file else text_spool()
+    with context as stream:
+        for net, comment in items:
+            stream.write(str(net))
+            if comment:
+                stream.write(" " + comment)
+            stream.write("\n")
+            count += 1
+        if not count:
+            stream.write("\n")  # historical empty commented output
+        if not output_file:
+            copy_text(stream, sys.stdout)
     if output_file:
-        with atomic_text_writer(output_file) as f:
-            f.write(content)
-        console.print(
-            success_message.format(count=len(items), path=output_file)
-        )
-    else:
-        # Avoid adding an extra newline when piping to stdout.
-        print(content, end="")
+        console.print(success_message.format(count=count, path=output_file))
 
 
 def _validate_comment_append_options(
@@ -192,11 +187,9 @@ def optimize(
         # comments are discarded here, so aggregation is safe.
         if append_comment and not keep_existing_comments:
             if input_file:
-                prefixes = list(read_networks(input_file, strict=strict))
-                input_count = len(prefixes)
+                prefixes = read_networks(input_file, strict=strict)
             elif not sys.stdin.isatty():
-                prefixes = list(read_stream(sys.stdin, strict=strict))
-                input_count = len(prefixes)
+                prefixes = read_stream(sys.stdin, strict=strict)
             else:
                 error_console.print(
                     "[red]Error: No input provided. Give me a file or pipe "
@@ -204,17 +197,23 @@ def optimize(
                 )
                 sys.exit(1)
 
+            input_count = 0
+            def counted():
+                nonlocal input_count
+                for net in prefixes:
+                    input_count += 1
+                    yield net
+
             processed = process_prefixes(
-                prefixes,
+                counted(),
                 sort=True,
                 remove_nested=True,
                 aggregate=True,
                 ipv4_only=ipv4_only,
                 ipv6_only=ipv6_only,
             )
-            result_list = list(processed)
-            # Stamp every optimised prefix with the same comment.
-            items = annotate_networks(result_list, append_comment)
+            annotation = normalize_comment(append_comment)
+            items = ((net, annotation) for net in processed)
             _write_commented_output(
                 items,
                 output_file,
@@ -222,7 +221,7 @@ def optimize(
             )
             if output_file:
                 console.print(
-                    f"[dim]Input: {input_count}, output: {len(result_list)}[/dim]"
+                    f"[dim]Input: {input_count}, output: {len(processed)}[/dim]"
                 )
             return
 
@@ -349,16 +348,15 @@ def add(
         # Append-comment mode: optimise fully then stamp every result.
         if append_comment:
             if not keep_existing_comments:
-                prefixes = list(read_networks(input_file, strict=strict))
-                if network_to_add not in prefixes:
-                    prefixes.append(network_to_add)
+                prefixes = chain(read_networks(input_file, strict=strict), (network_to_add,))
                 processed = process_prefixes(
                     prefixes,
                     sort=True,
                     remove_nested=True,
                     aggregate=True,
                 )
-                items = annotate_networks(list(processed), append_comment)
+                annotation = normalize_comment(append_comment)
+                items = ((net, annotation) for net in processed)
                 _write_commented_output(
                     items,
                     output_file,
@@ -384,7 +382,7 @@ def add(
             )
             return
 
-        # Legacy keep-comments mode: add with an explicit marker comment.
+        # Keep-comments mode: add with an explicit marker comment.
         if keep_comments:
             if format == OutputFormat.csv:
                 error_console.print(
@@ -416,9 +414,7 @@ def add(
             return
 
         # Default: add and fully re-optimise, no comments.
-        prefixes = list(read_networks(input_file, strict=strict))
-        if network_to_add not in prefixes:
-            prefixes.append(network_to_add)
+        prefixes = chain(read_networks(input_file, strict=strict), (network_to_add,))
 
         processed_prefixes = process_prefixes(
             prefixes,

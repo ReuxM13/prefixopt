@@ -16,10 +16,8 @@ from typing import List, Optional, Union
 import typer
 from rich.table import Table
 
-from ..core.ip_counter import (
-    get_duplicate_prefixes,
-    get_prefix_statistics,
-)
+from ..core.ip_counter import analyze_prefixes
+from ..core.ip_utils import is_subnet_of
 from ..data.file_reader import read_networks, read_stream
 from .common import console, error_console
 
@@ -42,17 +40,16 @@ def stats(
     try:
         # Accept either a file path or piped STDIN.
         if input_file:
-            prefixes = list(read_networks(input_file, strict=strict))
+            prefixes = read_networks(input_file, strict=strict)
             source_name = input_file.name
         elif not sys.stdin.isatty():
-            prefixes = list(read_stream(sys.stdin, strict=strict))
+            prefixes = read_stream(sys.stdin, strict=strict)
             source_name = "STDIN"
         else:
             error_console.print("[red]Error: No input provided.[/red]")
             sys.exit(1)
 
-        statistics = get_prefix_statistics(prefixes)
-        duplicates = get_duplicate_prefixes(prefixes)
+        statistics, families, duplicates = analyze_prefixes(prefixes)
 
         # Primary summary table.
         table = Table(title=f"Statistics for {source_name}")
@@ -88,8 +85,7 @@ def stats(
         if show_details:
             # Optional second table: protocol breakdown and duplicates.
             console.print("\n[bold]Detailed information:[/bold]")
-            ipv4_count = len([p for p in prefixes if p.version == 4])
-            ipv6_count = len([p for p in prefixes if p.version == 6])
+            ipv4_count, ipv6_count = families[4], families[6]
 
             detail_table = Table()
             detail_table.add_column("Category", style="cyan")
@@ -178,12 +174,12 @@ def check(
                 if isinstance(
                     check_item, ipaddress.IPv4Network
                 ) and isinstance(net, ipaddress.IPv4Network):
-                    if check_item.subnet_of(net):
+                    if is_subnet_of(check_item, net):
                         containing_networks.append(net)
                 elif isinstance(
                     check_item, ipaddress.IPv6Network
                 ) and isinstance(net, ipaddress.IPv6Network):
-                    if check_item.subnet_of(net):
+                    if is_subnet_of(check_item, net):
                         containing_networks.append(net)
 
         if containing_networks:

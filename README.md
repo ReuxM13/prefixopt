@@ -99,7 +99,6 @@ prefixopt optimize config.txt --strict
 
 ## Graphical User Interface (GUI)
 
-The GUI is an optional component built with PySide6.
 
 ```bash
 pip install prefixopt[gui]
@@ -110,7 +109,6 @@ The GUI provides list-processing and coverage operations through a tabbed interf
 - Real-time progress and cancel support for long-running tasks
 - Rich reports for stats and check; a paged presence table for Intersect
 - Keyboard shortcuts: `Ctrl+R` to run, `Ctrl+O` to open a file, `Ctrl+S` to save output, `Ctrl+Tab` / `Ctrl+Shift+Tab` to switch tabs
-- Matrix black/green theme with visible keyboard focus, readable selections and distinct error/warning colors
 - Paged output for large result sets
 
 ---

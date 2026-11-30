@@ -32,7 +32,8 @@ def _prepare(value):
         value.commented_prefixes.clear()
     if isinstance(value, MergeResult) and value.audit is not None:
         from .merge_audit import PackedDuplicates
-        value.audit.duplicates = PackedDuplicates(value.audit.duplicates)
+        if not isinstance(value.audit.duplicates, PackedDuplicates):
+            value.audit.duplicates = PackedDuplicates(value.audit.duplicates)
     if isinstance(value, StatsResult):
         value.duplicate_count = len(value.duplicates)
         value.duplicates = value.duplicates[:500]
@@ -68,6 +69,8 @@ def _child(connection, cancelled, module, name, args, kwargs):
         fn = getattr(importlib.import_module(module), name)
         if module.endswith(('list_processing', 'comparison')) or name in ('run_exclude', 'run_self_intersect'):
             kwargs['cancelled'] = cancelled.is_set
+        if name == 'run_merge':
+            kwargs['compact_audit'] = True
         if name == 'run_coverage':
             kwargs['status'] = lambda text: connection.send(('status', text))
         with cancellation_scope(cancelled.is_set):

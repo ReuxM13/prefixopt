@@ -11,6 +11,7 @@ from :mod:`core.operations.overlap`.
 
 import ipaddress
 import sys
+from itertools import chain
 from pathlib import Path
 from typing import Dict, Generator, List, Optional, Tuple
 
@@ -187,16 +188,14 @@ def merge(
                 print(content, end="")
         else:
             # Non-comment mode: full optimisation of the combined input.
-            prefixes1 = list(read_networks(file1))
-            prefixes2 = list(read_networks(file2))
-            all_prefixes = prefixes1 + prefixes2
+            all_prefixes = chain(read_networks(file1), read_networks(file2))
             processed_prefixes = process_prefixes(
                 all_prefixes,
                 sort=True,
                 remove_nested=True,
                 aggregate=True,
             )
-            handle_output(list(processed_prefixes), format, output_file)
+            handle_output(processed_prefixes, format, output_file)
 
     except Exception as e:
         error_console.print(f"[red]Error: {e}[/red]")

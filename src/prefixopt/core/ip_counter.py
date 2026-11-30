@@ -11,9 +11,8 @@ from collections import Counter
 from ipaddress import IPv4Network, IPv6Network
 from typing import Dict, Iterable, List, Tuple, Union
 
-from .operations.aggregator import aggregate
-from .operations.nested import remove_nested
-from .operations.sorter import sort_networks
+from .packed import PackedNetworks, process_packed, process_keys, network_key, key_network, key_size
+from .operations.coverage import check_cancelled
 
 
 def count_unique_ips(
@@ -30,17 +29,7 @@ def count_unique_ips(
     Returns:
         Total number of unique IP addresses across all networks.
     """
-    # Optimise the set so overlapping ranges don't inflate the count.
-    sorted_prefixes = sort_networks(prefixes)
-    clean_prefixes = remove_nested(sorted_prefixes, assume_sorted=True)
-    aggregated_prefixes = aggregate(clean_prefixes)
-
-    total_ips = 0
-    for network in aggregated_prefixes:
-        # num_addresses is the size of the CIDR (2^(32-prefixlen) for IPv4).
-        total_ips += 1 << (network.max_prefixlen - network.prefixlen)
-
-    return total_ips
+    return count_total_ips_in_prefixes(process_packed(prefixes))
 
 
 def count_total_ips_in_prefixes(
@@ -52,6 +41,8 @@ def count_total_ips_in_prefixes(
     optimisation (can be larger than :func:`count_unique_ips` when overlaps
     exist).
     """
+    if isinstance(prefixes, PackedNetworks):
+        return sum(key_size(key) for key in prefixes.keys())
     total_ips = 0
     for network in prefixes:
         total_ips += 1 << (network.max_prefixlen - network.prefixlen)
@@ -59,12 +50,12 @@ def count_total_ips_in_prefixes(
 
 
 def get_prefix_statistics(
-    prefixes: List[Union[IPv4Network, IPv6Network]],
+    prefixes: Iterable[Union[IPv4Network, IPv6Network]],
 ) -> Dict[str, Union[int, float]]:
     """Compute a bundle of statistics shown by the stats command/tab.
 
     Args:
-        prefixes: Input list (should be materialised - len() is called).
+        prefixes: Iterable of networks; materialisation is not required.
 
     Returns:
         Dictionary with keys:
@@ -75,34 +66,49 @@ def get_prefix_statistics(
             unique_ips                 - unique address count.
             addresses_saved            - original_total_ips - unique_ips.
     """
-    original_count = len(prefixes)
-    original_total_ips = count_total_ips_in_prefixes(prefixes)
+    original_count = original_total_ips = 0
 
-    # Produce the optimised representation to compare against.
-    sorted_prefixes = sort_networks(prefixes)
-    clean_prefixes = remove_nested(sorted_prefixes, assume_sorted=True)
-    optimized_prefixes = aggregate(clean_prefixes)
-    optimized_count = len(optimized_prefixes)
+    def counted():
+        nonlocal original_count, original_total_ips
+        for net in prefixes:
+            original_count += 1
+            original_total_ips += 1 << (net.max_prefixlen - net.prefixlen)
+            yield net
 
-    # Reuse the representation already computed above, rather than sorting,
-    # removing nesting and aggregating the entire input a second time.
-    unique_ips = count_total_ips_in_prefixes(optimized_prefixes)
+    optimized = process_packed(counted())
+    return _statistics(original_count, original_total_ips, optimized)
 
-    compression_ratio = 0.0
-    if original_count > 0:
-        compression_ratio = (
-            (original_count - optimized_count) / original_count * 100
-        )
 
+def _statistics(original_count, original_total_ips, optimized):
+    optimized_count = len(optimized)
+    unique_ips = count_total_ips_in_prefixes(optimized)
+    ratio = (original_count - optimized_count) / original_count * 100 if original_count else 0.0
     return {
         "original_prefix_count": original_count,
         "optimized_prefix_count": optimized_count,
-        "compression_ratio_percent": round(compression_ratio, 2),
+        "compression_ratio_percent": round(ratio, 2),
         "original_total_ips": original_total_ips,
         "unique_ips": unique_ips,
-        # "Saved" means addresses that were double-referenced by overlaps.
         "addresses_saved": original_total_ips - unique_ips,
     }
+
+
+def analyze_prefixes(prefixes):
+    """Single-pass statistics, family counts and insertion-ordered duplicates."""
+    counts = Counter()
+    families = {4: 0, 6: 0}
+    total = original_count = 0
+    for i, net in enumerate(prefixes):
+        if i % 1024 == 0:
+            check_cancelled()
+        counts[network_key(net)] += 1
+        families[net.version] += 1
+        original_count += 1
+        total += 1 << (net.max_prefixlen - net.prefixlen)
+    optimized = process_keys(counts)
+    statistics = _statistics(original_count, total, optimized)
+    duplicates = [(str(key_network(key)), count) for key, count in counts.items() if count > 1]
+    return statistics, families, duplicates
 
 
 def get_duplicate_prefixes(

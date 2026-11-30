@@ -33,6 +33,7 @@ from .flow_layout import FlowLayout
 # Maximum number of lines rendered in the widget. The full text is still
 # available via get_text()/Save.
 _PAGE_SIZE = 10_000
+_PREVIEW_CHARS = 256 * 1024
 _PLACEHOLDER = "Results will appear here after running the operation."
 
 
@@ -236,31 +237,26 @@ class OutputPanel(QWidget):
         self.preview_notice.clear()
         self.preview_notice.hide()
         total = _line_count(clean)
+        cut = len(clean)
+        notice = ""
+        label = "Lines"
         if total > _PAGE_SIZE:
             cut = _nth_separator(clean, _LINE_BREAK, _PAGE_SIZE)
-            self.output_edit.setPlainText(clean[:cut])
-            self.preview_notice.setText(
-                f"Showing {_PAGE_SIZE:,} of {total:,} lines. "
-                "Copy all and Save all include the COMPLETE result."
-            )
-            self.preview_notice.show()
-            self._update_line_count(total, label="Lines")
+            notice = f"Showing {_PAGE_SIZE:,} of {total:,} lines. "
         elif total <= 1 and "," in clean:
-            total_items = clean.count(",") + 1
-            if total_items > _PAGE_SIZE:
+            total = clean.count(",") + 1
+            label = "Items"
+            if total > _PAGE_SIZE:
                 cut = _nth_separator(clean, _COMMA, _PAGE_SIZE)
-                self.output_edit.setPlainText(clean[:cut])
-                self.preview_notice.setText(
-                    f"Showing {_PAGE_SIZE:,} of {total_items:,} items. "
-                    "Copy all and Save all include the COMPLETE result."
-                )
-                self.preview_notice.show()
-            else:
-                self.output_edit.setPlainText(clean)
-            self._update_line_count(total_items, label="Items")
-        else:
-            self.output_edit.setPlainText(clean)
-            self._update_line_count(total, label="Lines")
+                notice = f"Showing {_PAGE_SIZE:,} of {total:,} items. "
+        if cut > _PREVIEW_CHARS:
+            cut = _PREVIEW_CHARS
+            notice = f"Showing the first {cut:,} characters of {len(clean):,}. "
+        self.output_edit.setPlainText(clean[:cut])
+        if notice:
+            self.preview_notice.setText(notice + "Copy all and Save all include the COMPLETE result.")
+            self.preview_notice.show()
+        self._update_line_count(total, label=label)
 
     def set_html(self, html: str, full_text: Optional[str] = None) -> None:
         """Render HTML content (used by some rich reports)."""

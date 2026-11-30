@@ -232,7 +232,8 @@ def exclude(
                     ipv4_only=ipv4_only,
                     ipv6_only=ipv6_only,
                 )
-                handle_output(list(final_result), format, output_file)
+                del raw_result
+                handle_output(final_result, format, output_file)
 
     except Exception as e:
         error_console.print(f"[red]Error: {e}[/red]")

@@ -7,6 +7,12 @@ therefore contribute both repeated and non-repeated prefixes.
 
 import io
 import sys
+import re
+from array import array
+from struct import Struct
+
+from ..core.packed import network_key, key_network
+from ..core.operations.coverage import check_cancelled
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, NamedTuple
@@ -82,29 +88,39 @@ class _TrackedLines:
 
 
 class MergeAuditBuilder:
-    def __init__(self, keep_comments):
+    def __init__(self, keep_comments, compact=False):
         self.audit = MergeAudit(keep_comments=keep_comments)
-        self._first = {}
+        self._packed = PackedDuplicates()
+        self._compact = compact
+        self._last_origin = None
+        self._last_origin_id = None
+        self._unique = 0
         self._by_source = [{}, {}]
         self._last_duplicate_line = None
 
     def _record(self, net, origin):
-        prefix = str(net)
+        prefix = network_key(net)
+        # Multiple prefixes on one physical row share one stored origin.
+        if origin is not self._last_origin:
+            self._last_origin_id = self._packed.add_origin(origin)
+            self._last_origin = origin
+        origin_id = self._last_origin_id
         local = self._by_source[origin.source - 1]
         earlier = local.get(prefix)
         if earlier is not None:
             reason = "Within NEW" if origin.source == 1 else "Within OLD"
         else:
-            earlier = self._first.get(prefix)
+            earlier = self._by_source[2 - origin.source].get(prefix)
             reason = "Between sources"
         if earlier is not None:
             location = (origin.source, origin.position)
             if location != self._last_duplicate_line:
                 self.audit.duplicate_line_count += 1
                 self._last_duplicate_line = location
-            self.audit.duplicates.append(MergeDuplicate(prefix, origin, earlier, reason))
-        self._first.setdefault(prefix, origin)
-        local.setdefault(prefix, origin)
+            self._packed.record(prefix, origin_id, earlier, reason)
+        if earlier is None:
+            self._unique += 1
+        local.setdefault(prefix, origin_id)
         self.audit.input_prefixes[origin.source - 1] += 1
 
     def read(self, source, source_number, strict=False):
@@ -133,7 +149,7 @@ class MergeAuditBuilder:
             with source.open("r", encoding="utf-8") as stream:
                 yield from self._text_entries(stream, source_number, strict)
         else:
-            lines = source.splitlines(keepends=True) if keep_comments else io.StringIO(source)
+            lines = _split_lines(source) if keep_comments else io.StringIO(source)
             yield from self._text_entries(lines, source_number, strict)
 
     def _text_entries(self, lines, source_number, strict):
@@ -162,15 +178,20 @@ class MergeAuditBuilder:
 
     @property
     def unique_prefix_count(self):
-        return len(self._first)
+        return self._unique
 
     def finish(self, nested_removed=0, aggregation_reduction=0):
-        self.audit.unique_prefixes = len(self._first)
+        self.audit.unique_prefixes = self._unique
         self.audit.nested_removed = nested_removed
         self.audit.aggregation_reduction = aggregation_reduction
         # Release lookup maps; retained origins are referenced only by rows.
-        self._first.clear()
+        self._unique = 0
         self._by_source.clear()
+        self._last_origin = None
+        if not self._packed:
+            self._packed = PackedDuplicates()  # discard unused unique origins
+        self.audit.duplicates = self._packed if self._compact else list(self._packed)
+        self._packed = None
         return self.audit
 
 
@@ -248,40 +269,84 @@ def export_merge_audit(audit, destination, kind="lines", cancelled=None):
             stage_path.unlink(missing_ok=True)
 
 
+_BREAKS = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+
+
+def _split_lines(text):
+    """Exact str.splitlines(keepends=True) grammar, without its full list."""
+    start = 0
+    for match in _BREAKS.finditer(text):
+        yield text[start:match.end()]
+        start = match.end()
+    if start < len(text):
+        yield text[start:]
+
+
 class PackedDuplicates:
-    """Read-only, RAM-only GUI rows without a resident Python object graph.
+    """RAM-only provenance recorded compactly from the first input row.
 
-    Created only at the worker/GUI boundary; public service results stay lists.
-    Full rows are decoded on access for the table and streaming audit exports.
+    Fixed-size duplicate records reference a shared origin/text pool. No
+    independent per-row pickles repeat earlier text. Public service defaults
+    still return lists; isolated GUI workers retain this indexed store.
     """
-    def __init__(self, rows):
-        import pickle
-        from array import array
+    _origin_header = Struct('>BQ')
+    _ids = Struct('>QQB')
+    _record_size = 35  # 18-byte family/address/mask key + origin IDs + reason
+    _reasons = ('Within OLD', 'Within NEW', 'Between sources')
 
-        from ..core.operations.coverage import check_cancelled
+    def __init__(self, rows=()):
+        self.data = bytearray()
+        self.origins = bytearray()
         self.offsets = array('Q', [0])
-        self.reason_counts = {"Within OLD": 0, "Within NEW": 0, "Between sources": 0}
-        with io.BytesIO() as stream:
-            for index, row in enumerate(rows):
-                if index % 512 == 0:
-                    check_cancelled()
-                pickle.dump(row, stream, protocol=5)
-                self.offsets.append(stream.tell())
-                self.reason_counts[row.reason] += 1
-            self.data = stream.getvalue()
+        self.reason_counts = dict.fromkeys(self._reasons, 0)
+        lookup = {}
+        for i, row in enumerate(rows):
+            if i % 512 == 0:
+                check_cancelled()
+            ids = []
+            for origin in (row.origin, row.earlier):
+                if origin not in lookup:
+                    lookup[origin] = self.add_origin(origin)
+                ids.append(lookup[origin])
+            from ..core.ip_utils import normalize_prefix
+            self.record(network_key(normalize_prefix(row.prefix)), *ids, row.reason)
+
+    def add_origin(self, origin):
+        index = len(self.offsets) - 1
+        flags = origin.source | (4 if origin.is_json_item else 0)
+        self.origins.extend(self._origin_header.pack(flags, origin.position))
+        self.origins.extend(origin.text.encode('utf-8', errors='surrogatepass'))
+        self.offsets.append(len(self.origins))
+        return index
+
+    def _origin(self, index):
+        start, end = self.offsets[index], self.offsets[index + 1]
+        flags, position = self._origin_header.unpack_from(self.origins, start)
+        text = self.origins[start + self._origin_header.size:end].decode('utf-8', errors='surrogatepass')
+        return MergeOrigin(flags & 3, position, text, bool(flags & 4))
+
+    def record(self, key, origin, earlier, reason):
+        if len(self) % 512 == 0:
+            check_cancelled()
+        self.data.extend(key.to_bytes(18, 'big'))
+        self.data.extend(self._ids.pack(origin, earlier, self._reasons.index(reason)))
+        self.reason_counts[reason] += 1
 
     def __len__(self):
-        return len(self.offsets) - 1
+        return len(self.data) // self._record_size
 
     def __getitem__(self, index):
-        import pickle
         if isinstance(index, slice):
             return [self[i] for i in range(*index.indices(len(self)))]
         if index < 0:
             index += len(self)
         if not 0 <= index < len(self):
             raise IndexError(index)
-        return pickle.loads(self.data[self.offsets[index]:self.offsets[index + 1]])
+        offset = index * self._record_size
+        key = int.from_bytes(self.data[offset:offset + 18], 'big')
+        origin, earlier, reason = self._ids.unpack_from(self.data, offset + 18)
+        return MergeDuplicate(str(key_network(key)), self._origin(origin),
+                              self._origin(earlier), self._reasons[reason])
 
     def __eq__(self, other):
         return len(self) == len(other) and all(a == b for a, b in zip(self, other))

@@ -65,6 +65,7 @@ def run_list_operation(
         result = run_optimize(
             source, fmt, ipv4_only, ipv6_only, keep_comments,
             append_comment, keep_existing_comments, strict,
+            text_only=text_only and operation == "optimize",
         )
         checkpoint()
         if operation == "optimize":

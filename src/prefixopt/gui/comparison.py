@@ -11,9 +11,9 @@ from typing import Callable, Dict, Iterator, List, Optional, Tuple
 from ..core.operations.coverage import (
     CancelCheck,
     check_cancelled,
-    normalize_intervals,
     partition_sources,
 )
+from ..core.packed import packed_intervals
 from .comparison_store import MEMORY_SEGMENTS, SegmentStore, local_tempfile
 from .services import InputSource, _load_networks
 
@@ -81,7 +81,7 @@ def run_coverage(
         check_cancelled(cancelled)
         if status:
             status(f"Reading source {i + 1}/{len(sources)}…")
-        intervals = normalize_intervals(_load_networks(source, strict), cancelled)
+        intervals = packed_intervals(_load_networks(source, strict), cancelled)
         normalized.append(intervals)
         volume = {4: 0, 6: 0}
         for version, start, end in intervals:

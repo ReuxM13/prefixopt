@@ -18,7 +18,7 @@ that represent the shared address space.
 from heapq import heappop, heappush, merge
 from typing import Dict, List, Set, Tuple
 
-from ..ip_utils import IPNet
+from ..ip_utils import IPNet, network_end, is_subnet_of
 
 
 def find_two_list_overlaps(
@@ -66,7 +66,7 @@ def find_two_list_overlaps(
                 raise ValueError("Too many overlap pairs for a pairwise report. Use the bounded GUI Intersect coverage matrix or deduplicate inputs.")
             overlaps.append((network, other) if side == 0 else (other, network))
         active[side][index] = network
-        heappush(ends[side], (int(network.broadcast_address), index))
+        heappush(ends[side], (network_end(network), index))
 
     return overlaps
 
@@ -86,7 +86,7 @@ def find_self_overlaps(
 
     for i in range(length):
         net_i = sorted_list[i]
-        end_i = int(net_i.broadcast_address)
+        end_i = network_end(net_i)
 
         for j in range(i + 1, length):
             net_j = sorted_list[j]
@@ -125,13 +125,15 @@ def classify_overlap_pair(
     Returns:
         ``(is_identical, subnet, supernet, subnet_source, supernet_source)``.
     """
+    if net_a.version != net_b.version:
+        raise TypeError(f"{net_a} and {net_b} are not of the same version")
     if net_a == net_b:
         return True, net_a, net_b, name_a, name_b
 
-    if net_a.subnet_of(net_b):
+    if is_subnet_of(net_a, net_b):
         return False, net_a, net_b, name_a, name_b
 
-    if net_b.subnet_of(net_a):
+    if is_subnet_of(net_b, net_a):
         return False, net_b, net_a, name_b, name_a
 
     # Partial overlap (neither fully contains the other): return both as-is.
@@ -160,8 +162,10 @@ def build_intersection_fragments(
     for net1, net2 in raw_overlaps:
         if net1 == net2:
             continue
-        if net1.subnet_of(net2):
+        if net1.version != net2.version:
+            raise TypeError(f"{net1} and {net2} are not of the same version")
+        if is_subnet_of(net1, net2):
             fragments.append(net1)
-        elif net2.subnet_of(net1):
+        elif is_subnet_of(net2, net1):
             fragments.append(net2)
     return fragments

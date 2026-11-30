@@ -18,7 +18,6 @@ import io
 import ipaddress
 from pathlib import Path
 from typing import (
-    Iterable,
     Iterator,
     List,
     Optional,
@@ -32,17 +31,14 @@ from ..comments import (
     merge_comments,
     normalize_comment,
 )
-from ..core.ip_counter import (
-    get_duplicate_prefixes,
-    get_prefix_statistics,
-)
+from ..core.ip_counter import analyze_prefixes
 from ..core.ip_utils import IPNet, is_subnet_of, normalize_prefix
-from ..core.operations.aggregator import aggregate as aggregate_networks
 from ..core.operations.coverage import cancellation_scope
 from ..core.operations.filter import filter_special
 from ..core.operations.sorter import sort_networks
 from ..core.operations.subtractor import subtract_networks
 from ..core.pipeline import process_prefixes
+from ..core.packed import network_key, key_network, process_packed
 from ..data.file_reader import (
     read_networks,
     read_prefixes_with_comments,
@@ -90,36 +86,24 @@ def _load_with_comments(
             yield from read_stream_with_comments(io.StringIO(source), strict=strict)
 
 
-def _deduplicate_commented(
-    source: Iterable[Tuple[IPNet, str]],
-    ipv4_only: bool = False,
-    ipv6_only: bool = False,
-) -> List[Tuple[IPNet, str]]:
-    """Deduplicate networks preserving a non-empty comment, then sort broadest-first."""
-    unique_map: dict[IPNet, str] = {}
-
+def _comment_map(source, ipv4_only=False, ipv6_only=False):
+    unique = {}
     for net, comment in source:
-        if ipv4_only and net.version != 4:
+        if (ipv4_only and net.version != 4) or (ipv6_only and net.version != 6):
             continue
-        if ipv6_only and net.version != 6:
-            continue
+        key = network_key(net)
+        if key not in unique or (not unique[key] and comment):
+            unique[key] = comment
+    return unique
 
-        if net not in unique_map:
-            unique_map[net] = comment
-        elif not unique_map[net] and comment:
-            unique_map[net] = comment
 
-    result = list(unique_map.items())
-    del unique_map
+def _comment_rows(unique):
+    for key in sorted(unique):
+        yield key_network(key), unique[key]
 
-    result.sort(
-        key=lambda x: (
-            x[0].version,
-            int(x[0].network_address),
-            x[0].prefixlen,
-        )
-    )
-    return result
+
+def _deduplicate_commented(source, ipv4_only=False, ipv6_only=False):
+    return list(_comment_rows(_comment_map(source, ipv4_only, ipv6_only)))
 
 
 def run_optimize(
@@ -131,79 +115,64 @@ def run_optimize(
     append_comment: Optional[str] = None,
     keep_existing_comments: bool = False,
     strict: bool = False,
+    *,
+    text_only: bool = False,
 ) -> OptimizeResult:
-    """Optimize a source (sort, remove nested, aggregate). In comment/append mode aggregation is disabled so comments remain meaningful."""
+    """Optimize with compact working storage; structured callers keep lists.
+
+    text_only is used by the GUI before formatting, not after materializing a
+    second complete output graph. Comment mode still never aggregates.
+    """
+    input_count = 0
+
+    def counted_networks():
+        nonlocal input_count
+        for net in _load_networks(source, strict=strict):
+            input_count += 1
+            yield net
+
     if append_comment and not keep_existing_comments:
-        raw_list = list(_load_networks(source, strict=strict))
-        input_count = len(raw_list)
-        result_list = list(
-            process_prefixes(
-                raw_list,
-                sort=True,
-                remove_nested=True,
-                aggregate=True,
-                ipv4_only=ipv4_only,
-                ipv6_only=ipv6_only,
-            )
-        )
-        commented = [(net, normalize_comment(append_comment)) for net in result_list]
+        result = process_prefixes(counted_networks(), ipv4_only=ipv4_only, ipv6_only=ipv6_only)
+        count = len(result)
+        annotation = normalize_comment(append_comment)
+        rows = ((net, annotation) for net in result)
+        if not text_only:
+            result = list(result)
+            rows = [(net, annotation) for net in result]
         return OptimizeResult(
-            keep_comments=True,
-            prefixes=result_list,
-            input_count=input_count,
-            output_count=len(result_list),
-            commented_prefixes=commented,
-            formatted_text=format_prefixes([], fmt, commented=commented),
+            keep_comments=True, prefixes=[] if text_only else result,
+            input_count=input_count, output_count=count,
+            commented_prefixes=[] if text_only else rows,
+            formatted_text=format_prefixes([], fmt, commented=rows),
         )
 
     if keep_comments or keep_existing_comments or append_comment:
-        input_count = 0
-
         def counted_rows():
             nonlocal input_count
             for net, comment in _load_with_comments(source, strict=strict):
                 input_count += 1
+                if append_comment:
+                    comment = apply_append_comment(comment, append_comment, True)
                 yield net, comment
-
-        raw = counted_rows()
-        if append_comment:
-            raw = (
-                (net, apply_append_comment(comment, append_comment, True))
-                for net, comment in raw
-            )
-        commented = _deduplicate_commented(
-            raw, ipv4_only=ipv4_only, ipv6_only=ipv6_only
-        )
-        formatted_text = format_prefixes([], fmt, commented=commented)
-
+        unique = _comment_map(counted_rows(), ipv4_only, ipv6_only)
+        count = len(unique)
+        rows = _comment_rows(unique)
+        if not text_only:
+            rows = list(rows)
         return OptimizeResult(
-            keep_comments=True,
-            input_count=input_count,
-            output_count=len(commented),
-            commented_prefixes=commented,
-            formatted_text=formatted_text,
+            keep_comments=True, input_count=input_count, output_count=count,
+            commented_prefixes=[] if text_only else rows,
+            formatted_text=format_prefixes([], fmt, commented=rows),
         )
 
-    raw_list = list(_load_networks(source, strict=strict))
-    input_count = len(raw_list)
-
-    result_iter = process_prefixes(
-        raw_list,
-        sort=True,
-        remove_nested=True,
-        aggregate=True,
-        ipv4_only=ipv4_only,
-        ipv6_only=ipv6_only,
-    )
-    result_list = list(result_iter)
-    formatted_text = format_prefixes(result_list, fmt)
-
+    result = process_prefixes(counted_networks(), ipv4_only=ipv4_only, ipv6_only=ipv6_only)
+    count = len(result)
+    if not text_only:
+        result = list(result)
     return OptimizeResult(
-        keep_comments=False,
-        prefixes=result_list,
-        input_count=input_count,
-        output_count=len(result_list),
-        formatted_text=formatted_text,
+        keep_comments=False, prefixes=[] if text_only else result,
+        input_count=input_count, output_count=count,
+        formatted_text=format_prefixes(result, fmt),
     )
 
 
@@ -218,15 +187,19 @@ def run_add(
 ) -> OptimizeResult:
     """Add one prefix to a source and re-optimize or merge it into the commented list."""
     net_to_add = normalize_prefix(new_prefix, strict=strict)
+    input_count = 0
+
+    def with_added():
+        nonlocal input_count
+        for net in _load_networks(source, strict=strict):
+            input_count += 1
+            yield net
+        # Full optimization removes an already present new prefix, so no
+        # retained input list/membership scan is necessary.
+        yield net_to_add
 
     if append_comment and not keep_existing_comments:
-        data = list(_load_networks(source, strict=strict))
-        input_count = len(data)
-        if net_to_add not in data:
-            data.append(net_to_add)
-        result = list(
-            process_prefixes(data, sort=True, remove_nested=True, aggregate=True)
-        )
+        result = process_prefixes(with_added())
         commented = [(net, normalize_comment(append_comment)) for net in result]
         formatted_text = format_prefixes([], fmt, commented=commented)
         return OptimizeResult(
@@ -267,17 +240,7 @@ def run_add(
             formatted_text=formatted_text,
         )
 
-    data = list(_load_networks(source, strict=strict))
-    input_count = len(data)
-
-    if net_to_add not in data:
-        data.append(net_to_add)
-
-    result = list(
-        process_prefixes(
-            data, sort=True, remove_nested=True, aggregate=True
-        )
-    )
+    result = process_prefixes(with_added())
     formatted_text = format_prefixes(result, fmt)
 
     return OptimizeResult(
@@ -363,23 +326,25 @@ def run_merge(
     append_comment: Optional[str] = None,
     keep_existing_comments: bool = False,
     strict: bool = False,
+    *,
+    compact_audit: bool = False,
 ) -> MergeResult:
     """Merge two sources. In comment mode Source 2 comments are preserved; Source 1 may get an append-comment."""
-    audit = MergeAuditBuilder(keep_comments)
+    audit = MergeAuditBuilder(keep_comments, compact=compact_audit)
     if keep_comments:
-        unique_map: dict[str, str] = {}
+        unique_map: dict[int, str] = {}
         annotation = normalize_comment(append_comment)
 
         # Source 2 = existing (old/base) list.
         for ip, comment in audit.read(source2, 2, strict=strict):
-            ip_str = str(ip)
+            ip_str = network_key(ip)
             if ip_str not in unique_map or (not unique_map[ip_str] and comment):
                 unique_map[ip_str] = comment
 
         # Source 1 = incoming (new) list. Marker is applied to every Source 1
         # prefix, including duplicates already present in Source 2.
         for ip, comment in audit.read(source1, 1, strict=strict):
-            ip_str = str(ip)
+            ip_str = network_key(ip)
 
             if annotation:
                 source1_comment = (
@@ -402,7 +367,7 @@ def run_merge(
         review = audit.finish()
         commented: List[Tuple[IPNet, str]] = []
         for ip_str, comm in unique_map.items():
-            net = ipaddress.ip_network(ip_str, strict=False)
+            net = key_network(ip_str)
             commented.append((net, comm))
         del unique_map
 
@@ -431,10 +396,10 @@ def run_merge(
                 yield net
     # The same pipeline stages, separated only to report their individual
     # reductions. Keep-comments never enters either of these stages.
-    unnested = list(process_prefixes(
+    unnested = process_prefixes(
         merged_rows(), sort=True, remove_nested=True, aggregate=False,
-    ))
-    result = aggregate_networks(unnested)
+    )
+    result = process_packed(unnested, remove_nested=False, aggregate=True)
     review = audit.finish(
         nested_removed=audit.unique_prefix_count - len(unnested),
         aggregation_reduction=len(unnested) - len(result),
@@ -509,16 +474,11 @@ def run_exclude(
         source_list = checked(_load_networks(source, strict=strict, cancelled=cancelled))
         raw_result = subtract_networks(source_list, exclude_list, cancelled=cancelled)
         del source_list, exclude_list
-        result = list(
-            process_prefixes(
-                raw_result,
-                sort=True,
-                remove_nested=True,
-                aggregate=True,
-                ipv4_only=ipv4_only,
-                ipv6_only=ipv6_only,
-            )
+        result = process_prefixes(
+            raw_result, sort=True, remove_nested=True, aggregate=True,
+            ipv4_only=ipv4_only, ipv6_only=ipv6_only,
         )
+        del raw_result
         commented = [(net, normalize_comment(append_comment)) for net in result]
         return ExcludeResult(
             keep_comments=True,
@@ -567,16 +527,11 @@ def run_exclude(
     raw_result = subtract_networks(source_list, exclude_list, cancelled=cancelled)
     del source_list, exclude_list
 
-    result = list(
-        process_prefixes(
-            raw_result,
-            sort=True,
-            remove_nested=True,
-            aggregate=True,
-            ipv4_only=ipv4_only,
-            ipv6_only=ipv6_only,
-        )
+    result = process_prefixes(
+        raw_result, sort=True, remove_nested=True, aggregate=True,
+        ipv4_only=ipv4_only, ipv6_only=ipv6_only,
     )
+    del raw_result
     formatted_text = format_prefixes(result, fmt)
 
     return ExcludeResult(
@@ -588,13 +543,8 @@ def run_exclude(
 
 def run_stats(source: InputSource, strict: bool = False) -> StatsResult:
     """Return summary statistics for a source list."""
-    data = list(_load_networks(source, strict=strict))
-    raw_stats = get_prefix_statistics(data)
-
-    ipv4_count = sum(p.version == 4 for p in data)
-    ipv6_count = len(data) - ipv4_count
-
-    duplicates = get_duplicate_prefixes(data)
+    raw_stats, families, duplicates = analyze_prefixes(_load_networks(source, strict=strict))
+    ipv4_count, ipv6_count = families[4], families[6]
 
     result = StatsResult(
         original_prefix_count=raw_stats["original_prefix_count"],
