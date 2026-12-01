@@ -12,7 +12,12 @@ analysis = Analysis(
     pathex=[str(root / "src")],
     binaries=[],
     datas=[],  # Icons/indicators are compiled into resources_rc.
-    hiddenimports=[],
+    hiddenimports=["prefixopt.gui.services", "prefixopt.gui.list_processing",
+                   "prefixopt.gui.comparison"] + [
+        "prefixopt.gui.tabs." + path.stem
+        for path in (root / "src" / "prefixopt" / "gui" / "tabs").glob("*.py")
+        if path.stem != "__init__"
+    ],
     hookspath=[],
     runtime_hooks=[],
     excludes=[

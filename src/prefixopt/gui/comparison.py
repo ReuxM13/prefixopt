@@ -1,9 +1,7 @@
 """GUI comparison service, lazy CIDR pages and streaming CSV export (no Qt)."""
 
 import csv
-import errno
 import ipaddress
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
@@ -14,7 +12,8 @@ from ..core.operations.coverage import (
     partition_sources,
 )
 from ..core.packed import packed_intervals
-from .comparison_store import MEMORY_SEGMENTS, SegmentStore, local_tempfile
+from ..data.atomic_output import atomic_text_writer
+from .comparison_store import MEMORY_SEGMENTS, SegmentStore
 from .services import InputSource, _load_networks
 
 Cursor = Tuple[int, Optional[int]]  # record index, next address within record
@@ -174,18 +173,6 @@ def read_page(
     return ComparisonPage(rows, None)
 
 
-def _commit_export(stage_path: Path, destination: Path) -> None:
-    try:
-        os.replace(stage_path, destination)
-    except OSError as exc:
-        if exc.errno != errno.EXDEV:
-            raise
-        raise OSError(
-            "Atomic export across filesystems is unavailable with application-local temporary files. "
-            "Save on the program drive, then move the completed file. Existing destination unchanged."
-        ) from exc
-
-
 def export_csv(
     report: CoverageReport,
     selection: ComparisonFilter,
@@ -193,10 +180,9 @@ def export_csv(
     cancelled: CancelCheck = None,
     status: Optional[Callable[[str], None]] = None,
 ) -> int:
-    """Stream ALL matching CIDRs, staging next to the program, not in /tmp.
+    """Stream ALL matching CIDRs with destination-local atomic staging.
 
-    Cancellation before commit leaves an existing destination untouched. The
-    final commit is non-cancellable; cross-filesystem saves require a copy.
+    Cancellation before commit leaves an existing destination untouched.
     """
     destination = Path(destination)
     if (
@@ -204,32 +190,25 @@ def export_csv(
         and destination.resolve() == report.store.path.resolve()
     ):
         raise ValueError("Cannot overwrite the active comparison store")
-    stage = local_tempfile(report.store.directory)
-    stage_path = Path(stage.name)
     count = 0
-    try:
-        stage.close()
-        with stage_path.open("w", encoding="utf-8", newline="") as stream:
-            writer = csv.writer(stream)
+    with atomic_text_writer(destination) as stream:
+        writer = csv.writer(stream)
+        writer.writerow(
+            ["Prefix", "Addresses"]
+            + [f"{i + 1}: {name}" for i, name in enumerate(report.names)]
+        )
+        for row, _ in iter_prefix_rows(report, selection, cancelled=cancelled):
             writer.writerow(
-                ["Prefix", "Addresses"]
-                + [f"{i + 1}: {name}" for i, name in enumerate(report.names)]
+                [row.prefix, row.addresses]
+                + [int(bool(row.mask & (1 << i))) for i in range(len(report.names))]
             )
-            for row, _ in iter_prefix_rows(report, selection, cancelled=cancelled):
-                writer.writerow(
-                    [row.prefix, row.addresses]
-                    + [int(bool(row.mask & (1 << i))) for i in range(len(report.names))]
-                )
-                count += 1
-                if status and count % 4096 == 0:
-                    status(f"Exported {count:,} rows…")
+            count += 1
+            if status and count % 4096 == 0:
+                status(f"Exported {count:,} rows…")
         check_cancelled(cancelled)
         if status:
             status(f"Saving {count:,} rows…")
-        _commit_export(stage_path, destination)
-        return count
-    finally:
-        stage_path.unlink(missing_ok=True)
+    return count
 
 
 CLIPBOARD_MAX_BYTES = 16 * 1024 * 1024
@@ -332,23 +311,16 @@ def export_direction_prefixes(
         and destination.resolve() == report.store.path.resolve()
     ):
         raise ValueError("Cannot overwrite the active comparison store")
-    stage = local_tempfile(report.store.directory)
-    stage_path = Path(stage.name)
     count = 0
-    try:
-        stage.close()
-        with stage_path.open("w", encoding="utf-8", newline="\n") as stream:
-            for prefix in iter_direction_prefixes(
-                report, present_source, absent_source, cancelled
-            ):
-                stream.write(prefix + "\n")
-                count += 1
-                if status and count % 4096 == 0:
-                    status(f"Exported {count:,} prefixes…")
+    with atomic_text_writer(destination) as stream:
+        for prefix in iter_direction_prefixes(
+            report, present_source, absent_source, cancelled
+        ):
+            stream.write(prefix + "\n")
+            count += 1
+            if status and count % 4096 == 0:
+                status(f"Exported {count:,} prefixes…")
         check_cancelled(cancelled)
         if status:
             status(f"Saving {count:,} prefixes…")
-        _commit_export(stage_path, destination)
-        return count
-    finally:
-        stage_path.unlink(missing_ok=True)
+    return count

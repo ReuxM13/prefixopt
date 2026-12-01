@@ -133,8 +133,8 @@ class OptimizeTab(WorkspaceOperationTab, CommentAnnotationMixin):
 
         self.opt_strict = QCheckBox("Strict")
         self.opt_strict.setToolTip(
-            "Reject prefixes with incorrect subnet masks "
-            "(e.g., 10.0.0.1/24 → error, expected 10.0.0.0/24)"
+            "Reject host bits (e.g., 10.0.0.1/24 → error). "
+            "Not full input validation: unparseable lines may still be skipped."
         )
 
         self.opt_format = QComboBox()

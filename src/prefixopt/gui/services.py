@@ -32,6 +32,7 @@ from ..comments import (
     normalize_comment,
 )
 from ..core.ip_counter import analyze_prefixes
+from ..core.validation import validate_families
 from ..core.ip_utils import IPNet, is_subnet_of, normalize_prefix
 from ..core.operations.coverage import cancellation_scope
 from ..core.operations.filter import filter_special
@@ -87,6 +88,7 @@ def _load_with_comments(
 
 
 def _comment_map(source, ipv4_only=False, ipv6_only=False):
+    validate_families(ipv4_only, ipv6_only)
     unique = {}
     for net, comment in source:
         if (ipv4_only and net.version != 4) or (ipv6_only and net.version != 6):
@@ -123,6 +125,7 @@ def run_optimize(
     text_only is used by the GUI before formatting, not after materializing a
     second complete output graph. Comment mode still never aggregates.
     """
+    validate_families(ipv4_only, ipv6_only)
     input_count = 0
 
     def counted_networks():
@@ -185,7 +188,11 @@ def run_add(
     keep_existing_comments: bool = False,
     strict: bool = False,
 ) -> OptimizeResult:
-    """Add one prefix to a source and re-optimize or merge it into the commented list."""
+    """Add one prefix. input_count counts parsed occurrences plus the new one.
+
+    As in the ordinary optimize path, reader-level per-line deduplication is
+    applied before counting. This is not a physical line or unique count.
+    """
     net_to_add = normalize_prefix(new_prefix, strict=strict)
     input_count = 0
 
@@ -211,7 +218,12 @@ def run_add(
         )
 
     if keep_comments or append_comment:
-        raw = _load_with_comments(source, strict=strict)
+        def counted_rows():
+            nonlocal input_count
+            for row in _load_with_comments(source, strict=strict):
+                input_count += 1
+                yield row
+        raw = counted_rows()
         commented_map = dict(_deduplicate_commented(raw))
         if append_comment:
             for key, comment in commented_map.items():
@@ -234,7 +246,7 @@ def run_add(
 
         return OptimizeResult(
             keep_comments=True,
-            input_count=len(commented),
+            input_count=input_count + 1,
             output_count=len(commented),
             commented_prefixes=commented,
             formatted_text=formatted_text,
@@ -457,8 +469,7 @@ def run_exclude(
     from ..core.operations.coverage import check_cancelled
     from ..data.exclusion_reader import read_exclusions
 
-    if ipv4_only and ipv6_only:
-        raise ValueError("Choose IPv4 only OR IPv6 only, not both")
+    validate_families(ipv4_only, ipv6_only)
     check_cancelled(cancelled)
     exclude_list = ([normalize_prefix(target, strict=strict)] if single_target
                     else read_exclusions(target, strict=strict, cancelled=cancelled))
@@ -472,7 +483,7 @@ def run_exclude(
 
     if append_comment and not keep_existing_comments:
         source_list = checked(_load_networks(source, strict=strict, cancelled=cancelled))
-        raw_result = subtract_networks(source_list, exclude_list, cancelled=cancelled)
+        raw_result = subtract_networks(source_list, exclude_list, cancelled=cancelled, packed=True)
         del source_list, exclude_list
         result = process_prefixes(
             raw_result, sort=True, remove_nested=True, aggregate=True,
@@ -524,7 +535,7 @@ def run_exclude(
         )
 
     source_list = checked(_load_networks(source, strict=strict, cancelled=cancelled))
-    raw_result = subtract_networks(source_list, exclude_list, cancelled=cancelled)
+    raw_result = subtract_networks(source_list, exclude_list, cancelled=cancelled, packed=True)
     del source_list, exclude_list
 
     result = process_prefixes(

@@ -1,5 +1,4 @@
-"""Application-local staging, UTF-8 output, atomic replace; no Qt dependency."""
-import errno
+"""UTF-8 output staged beside its destination for atomic same-volume replace."""
 import os
 import sys
 import tempfile
@@ -10,7 +9,7 @@ from pathlib import Path
 def application_directory() -> Path:
     """Frozen executable, checkout root, or installed launcher directory.
 
-    Never silently fall back to the working directory or system temp.
+    Kept for portable logging/compatibility, not output or default spill.
     """
     if getattr(sys, 'frozen', False):
         return Path(sys.executable).resolve().parent
@@ -22,12 +21,14 @@ def application_directory() -> Path:
 
 @contextmanager
 def atomic_text_writer(destination):
-    """Never open the destination for writing before the complete commit.
+    """Commit only a fully written file, without crossing filesystems.
 
-    Staging stays beside the application by policy. Cross-filesystem atomic
-    saves are refused, not emulated with a destructive copy.
+    The destination directory must already exist and be writable. No system
+    temp or program-directory write permission is needed. Errors preserve the
+    original destination. Existing symlinks are replaced, not followed.
     """
-    fd, name = tempfile.mkstemp(prefix='.prefixopt-output-', suffix='.tmp', dir=application_directory())
+    destination = Path(destination).absolute()
+    fd, name = tempfile.mkstemp(prefix='.prefixopt-output-', suffix='.tmp', dir=destination.parent)
     stage = Path(name)
     try:
         try:
@@ -39,11 +40,6 @@ def atomic_text_writer(destination):
             yield stream
             stream.flush()
             os.fsync(stream.fileno())
-        try:
-            os.replace(stage, Path(destination))
-        except OSError as exc:
-            if exc.errno == errno.EXDEV:
-                raise OSError('Atomic save across filesystems is unavailable with application-local staging. Save on the program drive, then move the file. Existing destination unchanged.') from exc
-            raise
+        os.replace(stage, destination)
     finally:
         stage.unlink(missing_ok=True)

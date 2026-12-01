@@ -1,4 +1,4 @@
-"""Bounded-memory comparison results and indexed, application-local spill files.
+"""Bounded-memory comparison results and indexed, per-user spill files.
 
 A fixed-size record is its own disk index: seek(record_index * record_size).
 Only ranges are stored; CIDRs are generated lazily by the page/export reader.
@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Iterator, List, Optional
 
 from ..core.operations.coverage import Segment
-from ..data.atomic_output import application_directory
+from ..data.atomic_output import application_directory as application_directory
+from ..data.storage import comparison_directory
 
 MEMORY_SEGMENTS = 50_000
 _live_stores = weakref.WeakSet()
@@ -31,7 +32,7 @@ def local_tempfile(directory: Path):
     except OSError as exc:
         raise OSError(
             f"Cannot create an Intersect temporary file in {directory}. "
-            "The program directory must be writable; system temp is not used."
+            "Choose a writable PREFIXOPT_SPILL_DIRECTORY; system temp is not used."
         ) from exc
 
 
@@ -47,7 +48,7 @@ class SegmentStore:
         if source_count < 1 or memory_limit < 0:
             raise ValueError("Invalid store limits")
         self.directory = (
-            Path(directory) if directory is not None else application_directory()
+            Path(directory) if directory is not None else comparison_directory()
         )
         self.source_count = source_count
         self._mask_bytes = (source_count + 7) // 8
@@ -59,8 +60,34 @@ class SegmentStore:
         self.count = 0
         self.closed = False
         self._finished = False
+        self._owned_directory = None
         with _registry_lock:
             _live_stores.add(self)
+
+    def export_state(self):
+        """Transport state of a finished store; ownership stays with sender."""
+        if self.closed or not self._finished:
+            raise ValueError("Only a finished live store can be transferred")
+        return (self.source_count, self.directory, self.path, self.count,
+                self._rows, self._limit)
+
+    @classmethod
+    def adopt_state(cls, state):
+        sources, directory, path, count, rows, limit = state
+        store = cls(sources, memory_limit=limit, directory=directory)
+        store.path, store.count, store._rows = path, count, rows
+        store._finished = True
+        return store
+
+    def release_ownership(self):
+        """Called only after the receiver acknowledged adoption."""
+        self.path = None
+        self._rows = []
+        self.closed = True
+
+    def own_directory(self, directory):
+        """Parent-created task directory, removed after the last spill closes."""
+        self._owned_directory = Path(directory)
 
     def _encode(self, row: Segment) -> bytes:
         version, start, end, mask = row
@@ -131,6 +158,9 @@ class SegmentStore:
             if self.path is not None:
                 self.path.unlink(missing_ok=True)
             self._rows.clear()
+            if self._owned_directory is not None:
+                self._owned_directory.rmdir()
+                self._owned_directory = None
         self.closed = True
 
     def __del__(self):

@@ -8,6 +8,7 @@ for the entire output, before generating any child networks.
 from typing import Callable, Optional
 
 from ..comments import apply_append_comment
+from ..core.validation import validate_families
 from ..core.operations.coverage import ComparisonCancelled
 from .models import OptimizeResult
 from .output_formatter import format_prefixes
@@ -51,8 +52,7 @@ def run_list_operation(
         raise ValueError("Unknown list operation")
     if fmt not in ("list", "csv"):
         raise ValueError("Unknown output format")
-    if ipv4_only and ipv6_only:
-        raise ValueError("Choose IPv4 only OR IPv6 only, not both")
+    validate_families(ipv4_only, ipv6_only)
     append_comment = (append_comment or "").strip() or None
     if (keep_comments or append_comment) and fmt == "csv":
         raise ValueError("Cannot use comments with CSV format")

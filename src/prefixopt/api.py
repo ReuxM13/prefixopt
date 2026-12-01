@@ -18,12 +18,14 @@ from bisect import bisect_left
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, Tuple, Union
 
+from .core.packed import network_key, key_network
 from .core.ip_counter import get_prefix_statistics
 from .core.ip_utils import IPNet, is_subnet_of, normalize_prefix, network_end
 from .core.operations.coverage import normalize_intervals
 from .core.operations.diff import calculate_diff
 from .core.operations.subnetter import split_network
 from .core.operations.subtractor import subtract_networks
+from .core.validation import validate_families
 from .core.pipeline import process_prefixes
 from .data.file_reader import (
     read_networks,
@@ -74,13 +76,7 @@ def load(source: InputSource) -> Iterator[IPNet]:
     raise ValueError(f"Unsupported input type: {type(source)}")
 
 
-def _optimize_with_comments(source: InputSource) -> List[Tuple[IPNet, str]]:
-    """Internal helper: optimise a source while preserving inline comments.
-
-    Reads prefixes with comments, deduplicates by canonical prefix string
-    (preferring a non-empty comment when collisions occur), and returns a
-    broadest-first sorted list.
-    """
+def _iter_with_comments(source):
     data_iter: Iterator[Tuple[IPNet, str]]
 
     # Detect whether the source is a real file so we can stream comments from
@@ -101,27 +97,21 @@ def _optimize_with_comments(source: InputSource) -> List[Tuple[IPNet, str]]:
                     yield from read_stream_with_comments(io.StringIO(str(value)))
         data_iter = entries()
 
-    unique_map: Dict[str, str] = {}
-    for ip, comment in data_iter:
-        ip_str = str(ip)
-        if ip_str not in unique_map:
-            unique_map[ip_str] = comment
-        elif not unique_map[ip_str] and comment:
-            unique_map[ip_str] = comment
+    yield from data_iter
 
-    merged_list = []
-    for ip_str_key, comm in unique_map.items():
-        net_obj = ipaddress.ip_network(ip_str_key, strict=False)
-        merged_list.append((net_obj, comm))
 
-    merged_list.sort(
-        key=lambda item: (
-            item[0].version,
-            int(item[0].network_address),
-            item[0].prefixlen,
-        )
-    )
-    return merged_list
+def _deduplicate_comments(rows):
+    unique = {}
+    for net, comment in rows:
+        key = network_key(net)
+        if key not in unique or (not unique[key] and comment):
+            unique[key] = comment
+    return [(key_network(key), unique[key]) for key in sorted(unique)]
+
+
+def _optimize_with_comments(source: InputSource) -> List[Tuple[IPNet, str]]:
+    """First non-empty comment per prefix; no aggregation, broadest-first."""
+    return _deduplicate_comments(_iter_with_comments(source))
 
 
 def optimize(
@@ -148,6 +138,7 @@ def optimize(
     Returns:
         A list of networks or a list of (network, comment) pairs.
     """
+    validate_families(ipv4_only, ipv6_only)
     if keep_comments:
         rows = _optimize_with_comments(source)
         allowed = set(process_prefixes(
@@ -235,31 +226,9 @@ def merge(
     aggregate, preserving each surviving prefix's comment.
     """
     if keep_comments:
-        all_data: List[Tuple[IPNet, str]] = []
-        for src in sources:
-            all_data.extend(_optimize_with_comments(src))
-
-        unique_map: Dict[str, str] = {}
-        for ip, comment in all_data:
-            ip_str = str(ip)
-            if ip_str not in unique_map:
-                unique_map[ip_str] = comment
-            elif not unique_map[ip_str] and comment:
-                unique_map[ip_str] = comment
-
-        merged_list = []
-        for ip_str_key, comm in unique_map.items():
-            net_obj = ipaddress.ip_network(ip_str_key, strict=False)
-            merged_list.append((net_obj, comm))
-
-        merged_list.sort(
-            key=lambda item: (
-                item[0].version,
-                int(item[0].network_address),
-                item[0].prefixlen,
-            )
-        )
-        return merged_list
+        return _deduplicate_comments(itertools.chain.from_iterable(
+            _iter_with_comments(source) for source in sources
+        ))
 
     combined_iter = itertools.chain.from_iterable(
         load(src) for src in sources
@@ -313,7 +282,7 @@ def exclude(source: InputSource, target: InputSource) -> List[IPNet]:
         target = path
     dst_iter = read_exclusions(target)
 
-    raw_result = subtract_networks(src_iter, dst_iter)
+    raw_result = subtract_networks(src_iter, dst_iter, packed=True)
 
     final_iter = process_prefixes(
         raw_result, sort=True, remove_nested=True, aggregate=True

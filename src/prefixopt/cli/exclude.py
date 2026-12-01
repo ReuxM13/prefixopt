@@ -26,6 +26,7 @@ from ..comments import (
 )
 from ..core.ip_utils import IPNet, normalize_prefix
 from ..core.operations.subtractor import subtract_networks
+from ..core.validation import validate_families
 from ..core.pipeline import process_prefixes
 from ..data.atomic_output import atomic_text_writer
 from ..data.file_reader import (
@@ -81,6 +82,7 @@ def exclude(
 ) -> None:
     """Delete specified networks (Target) from the source list (Input)."""
     try:
+        validate_families(ipv4_only, ipv6_only)
         # Comment outputs are line-based and cannot be combined with CSV.
         if keep_comments and format == OutputFormat.csv:
             error_console.print(
@@ -160,7 +162,10 @@ def exclude(
             status_cm = contextlib.nullcontext()
         with status_cm:
             # Core subtraction produces raw fragments.
-            raw_result = subtract_networks(source_prefixes, exclude_list)
+            raw_result = subtract_networks(
+                source_prefixes, exclude_list,
+                packed=not commented_mode or bool(append_comment and not keep_existing_comments),
+            )
 
             if commented_mode:
                 # Without preserving old comments we can safely optimise

@@ -17,6 +17,7 @@ Design notes:
 from typing import Iterable
 
 from .ip_utils import IPNet
+from .validation import validate_families
 
 from .operations import filter_special as filter_special_op
 from .packed import process_packed
@@ -57,12 +58,12 @@ def process_prefixes(
     Returns:
         An iterable of processed networks.
     """
+    validate_families(ipv4_only, ipv6_only)
     current_data: Iterable[IPNet] = networks
 
     # ---- Stage 1: streaming filters (no full materialisation needed) ----
 
-    # Version filtering is mutually exclusive; v4 takes precedence if both are
-    # somehow set, mirroring the CLI semantics.
+    # Invalid combinations are rejected before consuming any input.
     if ipv4_only:
         current_data = (n for n in current_data if n.version == 4)
     elif ipv6_only:

@@ -60,6 +60,7 @@ class SelfOverlapResult:
     prefixes: List[IPNet] = field(default_factory=list)
     overlap_count: int = 0
     name: str = ""
+    formatted_text: str = ""
 
 
 @dataclass
@@ -88,6 +89,11 @@ class StatsResult:
     duplicates: List[Tuple[str, int]] = field(default_factory=list)
 
     formatted_text: str = ""
+    duplicate_count: Optional[int] = None
+
+    def __post_init__(self):
+        if self.duplicate_count is None:
+            self.duplicate_count = len(self.duplicates)
 
 
 @dataclass
@@ -98,3 +104,9 @@ class CheckResult:
     found: bool = False
     containing_networks: List[IPNet] = field(default_factory=list)
     formatted_text: str = ""
+
+    containing_count: Optional[int] = None
+
+    def __post_init__(self):
+        if self.containing_count is None:
+            self.containing_count = len(self.containing_networks)

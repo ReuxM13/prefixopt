@@ -27,6 +27,7 @@ from ..comments import (
     normalize_comment,
 )
 from ..core.ip_utils import IPNet, normalize_prefix
+from ..core.validation import validate_families
 from ..core.pipeline import process_prefixes
 from ..data.atomic_output import atomic_text_writer
 from ..data.text_output import text_spool, copy_text
@@ -174,6 +175,7 @@ def optimize(
 ) -> None:
     """Optimise an IP prefix list (sort, remove nested, aggregate)."""
     try:
+        validate_families(ipv4_only, ipv6_only)
         if keep_comments and format == OutputFormat.csv:
             error_console.print(
                 "[red]Error: Cannot use --keep-comments with CSV format.[/red]"

@@ -188,8 +188,8 @@ class MergeAuditBuilder:
         self._unique = 0
         self._by_source.clear()
         self._last_origin = None
-        if not self._packed:
-            self._packed = PackedDuplicates()  # discard unused unique origins
+        if self._compact:
+            self._packed.compact_origins()
         self.audit.duplicates = self._packed if self._compact else list(self._packed)
         self._packed = None
         return self.audit
@@ -230,13 +230,10 @@ def prepare_duplicate_clipboard(audit, cancelled=None, max_bytes=16 * 1024 * 102
 
 
 def export_merge_audit(audit, destination, kind="lines", cancelled=None):
-    """Stream every duplicate; stage beside the app and always remove it."""
+    """Stream every duplicate with destination-local atomic commit."""
     import csv
-    import tempfile
-
     from ..core.operations.coverage import check_cancelled
-    from .comparison import _commit_export
-    from .comparison_store import application_directory
+    from ..data.atomic_output import atomic_text_writer
 
     if kind not in ("lines", "tsv"):
         raise ValueError("Unknown Merge audit export format")
@@ -244,29 +241,19 @@ def export_merge_audit(audit, destination, kind="lines", cancelled=None):
     if str(destination.resolve()) in audit.source_paths:
         raise ValueError("Choose a report file different from the input sources.")
     check_cancelled(cancelled)
-    stage_path = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            prefix=".prefixopt-merge-", suffix=".tmp", delete=False,
-            dir=application_directory(), mode="w", encoding="utf-8", newline="",
-        ) as stream:
-            stage_path = Path(stream.name)
-            if kind == "tsv":
-                writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
-                for index, row in enumerate(duplicate_tsv_rows(audit)):
-                    if index % 1024 == 0:
-                        check_cancelled(cancelled)
-                    writer.writerow(row)
-            else:
-                for index, line in enumerate(audit.duplicate_lines()):
-                    if index % 1024 == 0:
-                        check_cancelled(cancelled)
-                    stream.write(line + "\n")
+    with atomic_text_writer(destination) as stream:
+        if kind == "tsv":
+            writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
+            for index, row in enumerate(duplicate_tsv_rows(audit)):
+                if index % 1024 == 0:
+                    check_cancelled(cancelled)
+                writer.writerow(row)
+        else:
+            for index, line in enumerate(audit.duplicate_lines()):
+                if index % 1024 == 0:
+                    check_cancelled(cancelled)
+                stream.write(line + "\n")
         check_cancelled(cancelled)
-        _commit_export(stage_path, destination)
-    finally:
-        if stage_path is not None:
-            stage_path.unlink(missing_ok=True)
 
 
 _BREAKS = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
@@ -324,6 +311,32 @@ class PackedDuplicates:
         flags, position = self._origin_header.unpack_from(self.origins, start)
         text = self.origins[start + self._origin_header.size:end].decode('utf-8', errors='surrogatepass')
         return MergeOrigin(flags & 3, position, text, bool(flags & 4))
+
+    def compact_origins(self):
+        """Discard unreferenced input rows and remap IDs, without decoding text.
+
+        An integer array maps old IDs to new ones; duplicate records are updated
+        in place. Peak extra space is offsets + retained origin bytes, not a
+        second Python object graph of all input lines.
+        """
+        missing = (1 << 64) - 1
+        remap = array('Q', [missing]) * (len(self.offsets) - 1)
+        origins, offsets = bytearray(), array('Q', [0])
+        for i in range(len(self)):
+            if i % 512 == 0:
+                check_cancelled()
+            offset = i * self._record_size + 18
+            origin, earlier, reason = self._ids.unpack_from(self.data, offset)
+            ids = []
+            for old in (origin, earlier):
+                if remap[old] == missing:
+                    remap[old] = len(offsets) - 1
+                    start, end = self.offsets[old], self.offsets[old + 1]
+                    origins.extend(memoryview(self.origins)[start:end])
+                    offsets.append(len(origins))
+                ids.append(remap[old])
+            self._ids.pack_into(self.data, offset, *ids, reason)
+        self.origins, self.offsets = origins, offsets
 
     def record(self, key, origin, earlier, reason):
         if len(self) % 512 == 0:

@@ -5,7 +5,7 @@ Qt constructs a block per source line. Copy/cut/find/selection use global
 positions, never a truncated preview. No temporary source files are used.
 """
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeySequence, QTextCursor
+from PySide6.QtGui import QInputMethodEvent, QKeySequence, QTextCursor
 from PySide6.QtWidgets import QApplication, QMenu, QScrollBar
 
 from .text_buffer import TextBuffer, plain_text
@@ -259,6 +259,62 @@ class VirtualTextMixin:
             self.cursorPositionChanged.emit()
         finally:
             self._loading_view = False
+
+    def _ime_offset(self, position, units):
+        # Input method replacement coordinates use UTF-16, TextBuffer uses
+        # Python code points. Slice only the required neighbourhood.
+        if units < 0:
+            start = max(0, position + units)
+            text = self._buffer.slice(start, position)
+            encoded = text.encode('utf-16-le')
+            keep = max(0, len(encoded) // 2 + units)
+            return start + _py_pos(text, keep)
+        text = self._buffer.slice(position, min(len(self._buffer), position + units))
+        return position + _py_pos(text, units)
+
+    def inputMethodEvent(self, event):
+        if self._buffer is None:
+            return super().inputMethodEvent(event)
+        if self.isReadOnly():
+            event.ignore()
+            return
+        commit = event.commitString()
+        if commit or event.replacementLength():
+            start, end = sorted((self._position, self._anchor))
+            # Qt removes the selection first; replacement offsets are relative
+            # to the resulting insertion point. Keep this one Undo transaction.
+            removed = end - start
+
+            def relative(units):
+                if units < 0:
+                    return self._ime_offset(start, units)
+                return self._ime_offset(end, units) - removed
+
+            replacement_start = relative(event.replacementStart())
+            replacement_end = relative(event.replacementStart() + event.replacementLength())
+            left = min(start, replacement_start)
+            right = max(end, replacement_end + (removed if replacement_end > start else 0))
+            local = self._buffer.slice(left, start) + self._buffer.slice(end, right)
+            a, b = replacement_start - left, replacement_end - left
+            commit = plain_text(commit)
+            self._buffer.replace(left, right, local[:a] + commit + local[b:])
+            if replacement_end <= start:
+                position = start + len(commit) - (replacement_end - replacement_start)
+            elif replacement_start <= start:
+                position = replacement_start + len(commit)
+            else:
+                position = start
+            self._goto(position)
+            self.textChanged.emit()
+        # Preedit belongs to Qt's transient layout, never to the source buffer
+        # or undo stack. Ignore local cursor notifications during composition.
+        preedit = QInputMethodEvent(event.preeditString(), event.attributes())
+        self._loading_view = True
+        try:
+            super().inputMethodEvent(preedit)
+        finally:
+            self._loading_view = False
+        event.accept()
 
     def _replace_source_selection(self, text, merge=False):
         start, end = sorted((self._position, self._anchor))

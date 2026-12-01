@@ -47,8 +47,7 @@ def _prepare(value):
     if store is None:
         return ('value', value)
     return ('coverage', (value.names, value.volumes, value.common, value.different,
-                         store.source_count, store.directory, store.path, store.count,
-                         store._rows, store._limit))
+                         store.export_state()))
 
 
 def _adopt(payload):
@@ -57,9 +56,8 @@ def _adopt(payload):
         return value
     from .comparison import CoverageReport
     from .comparison_store import SegmentStore
-    names, volumes, common, different, sources, directory, path, count, rows, limit = value
-    store = SegmentStore(sources, memory_limit=limit, directory=directory)
-    store.path, store.count, store._rows, store._finished = path, count, rows, True
+    names, volumes, common, different, state = value
+    store = SegmentStore.adopt_state(state)
     return CoverageReport(names, volumes, common, different, store)
 
 
@@ -84,9 +82,7 @@ def _child(connection, cancelled, module, name, args, kwargs):
         if connection.recv() == 'accepted':
             store = getattr(value, 'store', None)
             if store is not None:
-                store.path = None
-                store._rows = []
-                store.closed = True
+                store.release_ownership()
     except ComparisonCancelled:
         connection.send(('cancelled', None))
     except (BrokenPipeError, EOFError):
@@ -100,15 +96,24 @@ def _child(connection, cancelled, module, name, args, kwargs):
         connection.close()
 
 
+# Workers use an authenticated loopback channel, not stdin/stdout: Windows
+# windowed executables have no usable standard streams. No user data is staged.
+WORKER_FLAG = '--prefixopt-worker'
+CANCEL_GRACE_SECONDS = 1.0
+SHUTDOWN_SECONDS = 2.0
+STARTUP_SECONDS = 30.0
+_TOKEN_ENV = 'PREFIXOPT_WORKER_TOKEN'
+
+
 class _ChildChannel:
-    def __init__(self, accepted, cancelled):
+    def __init__(self, stream, accepted, cancelled):
+        self.stream = stream
         self.accepted, self.cancelled = accepted, cancelled
 
     def send(self, value):
         import pickle
-        import sys
-        pickle.dump(value, sys.stdout.buffer, protocol=5)
-        sys.stdout.buffer.flush()
+        pickle.dump(value, self.stream, protocol=5)
+        self.stream.flush()
 
     def recv(self):
         self.accepted.wait()
@@ -118,83 +123,186 @@ class _ChildChannel:
         pass
 
 
-def _entry():
-    import io
+def _entry(port):
     import os
     import pickle
-    import sys
+    import socket
     import threading
-    # Pickle requires exact-size reads (a raw pipe can return short reads).
-    # A one-byte buffer supplies those reads without prefetching a Cancel
-    # beyond the request. The control thread itself uses only raw os.read.
-    source = io.BufferedReader(os.fdopen(os.dup(sys.stdin.fileno()), 'rb', buffering=0), buffer_size=1)
-    module, name, args, kwargs = pickle.load(source)
-    cancelled, accepted = threading.Event(), threading.Event()
-    def control():
-        while True:
-            # Raw descriptor I/O holds no BufferedReader lock at shutdown.
-            command = os.read(source.fileno(), 1)
-            if command == b'A':
-                accepted.set()
-            elif command == b'C':
+    token = bytes.fromhex(os.environ.pop(_TOKEN_ENV))
+    with socket.create_connection(('127.0.0.1', int(port)), timeout=STARTUP_SECONDS) as connection:
+        connection.settimeout(None)
+        connection.sendall(token)
+        # No read-ahead: the control reader takes over the same socket after
+        # the exact request has been deserialized.
+        source = connection.makefile('rb', buffering=0)
+        import io
+        request = io.BufferedReader(source, buffer_size=1)
+        module, name, args, kwargs = pickle.load(request)
+        cancelled, accepted = threading.Event(), threading.Event()
+
+        def control():
+            try:
+                while True:
+                    command = connection.recv(1)
+                    if command == b'A':
+                        accepted.set()
+                    elif command == b'C':
+                        cancelled.set()
+                    elif not command:
+                        break
+            except OSError:
+                pass
+            finally:
                 cancelled.set()
-            elif not command:
-                cancelled.set()
                 accepted.set()
-                return
-    threading.Thread(target=control, daemon=True).start()
-    _child(_ChildChannel(accepted, cancelled), cancelled, module, name, args, kwargs)
+
+        threading.Thread(target=control, daemon=True).start()
+        with connection.makefile('wb') as output:
+            _child(_ChildChannel(output, accepted, cancelled), cancelled, module, name, args, kwargs)
 
 
-def execute(fn, args, kwargs, is_cancelled, status):
+def worker_command(port):
+    """Dispatch supported both by Python and our frozen GUI entry point."""
     import os
-    import pickle
-    import queue
-    import subprocess
     import sys
-    import threading
-    from collections import deque
-
-    options = {k: v for k, v in kwargs.items() if k not in ('cancelled', 'status')}
-    flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+    from pathlib import Path
     executable = sys.executable
+    if getattr(sys, 'frozen', False):
+        return [executable, WORKER_FLAG, str(port)]
     if os.name == 'nt' and executable.lower().endswith('pythonw.exe'):
-        from pathlib import Path
         console_python = Path(executable).with_name('python.exe')
         if console_python.is_file():
             executable = str(console_python)
-    process = subprocess.Popen(
-        [executable, '-m', __name__], stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags,
-    )
+    return [executable, '-m', 'prefixopt.gui.isolated_task', WORKER_FLAG, str(port)]
+
+
+def dispatch_worker(argv=None):
+    import sys
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == WORKER_FLAG:
+        if len(argv) != 2:
+            raise ValueError('Worker requires one port')
+        _entry(int(argv[1]))
+        return True
+    return False
+
+
+def execute(fn, args, kwargs, is_cancelled, status):
+    import hmac
+    import os
+    import pickle
+    import queue
+    import secrets
+    import shutil
+    import socket
+    import subprocess
+    import tempfile
+    import threading
+    import time
+
+    if is_cancelled():
+        raise ComparisonCancelled()
+    options = {k: v for k, v in kwargs.items() if k not in ('cancelled', 'status')}
+    task_directory = None
+    # The parent owns this directory even if an unresponsive child is killed.
+    if fn.__name__ == 'run_coverage':
+        from ..data.storage import comparison_directory
+        task_directory = tempfile.mkdtemp(prefix='.prefixopt-task-',
+                                         dir=options.get('directory') or comparison_directory())
+        options['directory'] = task_directory
+    token = secrets.token_bytes(32)
+    environment = os.environ.copy()
+    environment[_TOKEN_ENV] = token.hex()
     messages = queue.Queue()
-    errors = deque(maxlen=16)
-    def read_output():
-        try:
-            while True:
-                messages.put(pickle.load(process.stdout))
-        except EOFError:
-            pass
-        except Exception:
-            messages.put(('error', traceback.format_exc()))
-        finally:
-            messages.put(('end', None))
-    def read_errors():
-        while True:
-            chunk = process.stderr.read(4096)
-            if not chunk:
-                return
-            errors.append(chunk)
-    output_thread = threading.Thread(target=read_output, daemon=True)
-    error_thread = threading.Thread(target=read_errors, daemon=True)
-    output_thread.start(); error_thread.start()
-    result, error, completed, cancel_sent = None, None, False, False
+    sent = threading.Event()
+    process = connection = None
+    streams, threads = [], []
+    result = None
+    success = False
+    cancel_at = None
+
+    def check_cancel():
+        nonlocal cancel_at
+        if is_cancelled():
+            if cancel_at is None:
+                cancel_at = time.monotonic()
+            if time.monotonic() - cancel_at >= CANCEL_GRACE_SECONDS:
+                raise ComparisonCancelled()
+        return cancel_at is not None
+
     try:
-        pickle.dump((fn.__module__, fn.__name__, args, options), process.stdin, protocol=5)
-        process.stdin.flush()
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(1)
+            listener.settimeout(.05)
+            flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+            process = subprocess.Popen(worker_command(listener.getsockname()[1]),
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, creationflags=flags, env=environment,
+                                       start_new_session=os.name != 'nt')
+            started = time.monotonic()
+            while connection is None:
+                check_cancel()
+                if process.poll() is not None:
+                    raise RuntimeError(f'Worker exited during startup (code {process.returncode})')
+                if time.monotonic() - started > STARTUP_SECONDS:
+                    raise TimeoutError('Worker startup timed out')
+                try:
+                    candidate, _ = listener.accept()
+                except socket.timeout:
+                    continue
+                candidate.settimeout(.2)
+                try:
+                    received = bytearray()
+                    while len(received) < len(token):
+                        part = candidate.recv(len(token) - len(received))
+                        if not part:
+                            break
+                        received.extend(part)
+                    authenticated = hmac.compare_digest(received, token)
+                except OSError:
+                    authenticated = False
+                if not authenticated:
+                    candidate.close()
+                    continue
+                candidate.settimeout(None)
+                connection = candidate
+        incoming = connection.makefile('rb')
+        outgoing = connection.makefile('wb')
+        streams.extend((incoming, outgoing))
+
+        def read_output():
+            try:
+                while True:
+                    messages.put(pickle.load(incoming))
+            except EOFError:
+                pass
+            except Exception:
+                messages.put(('error', traceback.format_exc()))
+            finally:
+                messages.put(('end', None))
+
+        def write_request():
+            try:
+                pickle.dump((fn.__module__, fn.__name__, args, options), outgoing, protocol=5)
+                outgoing.flush()
+            except Exception:
+                messages.put(('error', traceback.format_exc()))
+            finally:
+                sent.set()
+
+        for target in (read_output, write_request):
+            thread = threading.Thread(target=target, daemon=True)
+            thread.start()
+            threads.append(thread)
+        completed = cancel_sent = False
         while True:
-            if is_cancelled() and not cancel_sent:
-                process.stdin.write(b'C'); process.stdin.flush(); cancel_sent = True
+            cancelling = check_cancel()
+            # Never interleave a control byte with a serialized request. If
+            # writing is blocked, the grace deadline still terminates the child.
+            if cancelling and sent.is_set() and not cancel_sent:
+                connection.sendall(b'C')
+                cancel_sent = True
             try:
                 kind, payload = messages.get(timeout=.025)
             except queue.Empty:
@@ -205,37 +313,71 @@ def execute(fn, args, kwargs, is_cancelled, status):
                 status(payload)
             elif kind == 'result':
                 result = _adopt(payload)
-                process.stdin.write(b'A'); process.stdin.flush()
+                if task_directory is not None:
+                    result.store.own_directory(task_directory)
+                connection.sendall(b'A')
                 completed = True
             elif kind == 'cancelled':
-                cancel_sent = True
+                raise ComparisonCancelled()
             elif kind == 'error':
-                error = payload
-        process.wait()
-        if is_cancelled() or cancel_sent:
+                raise RuntimeError(payload)
+        if is_cancelled() or cancel_at is not None:
             raise ComparisonCancelled()
-        if error:
-            raise RuntimeError(error)
+        process.wait(timeout=SHUTDOWN_SECONDS)
         if not completed or process.returncode:
-            detail = b''.join(errors).decode('utf-8', errors='replace')
-            raise RuntimeError(f'Computation process exited without a result (code {process.returncode}): {detail}')
+            raise RuntimeError(f'Computation process exited without a result (code {process.returncode})')
+        success = True
         return result
-    except BaseException:
-        # EOF wakes the control thread, which cooperatively cancels the task
-        # and unblocks a child awaiting the adoption acknowledgment.
-        process.stdin.close()
-        process.stdout.close()
-        process.wait()
-        store = getattr(result, 'store', None)
-        if store is not None:
-            store.close()
-        raise
     finally:
-        process.stdin.close()
-        process.wait()
-        output_thread.join(); error_thread.join()
-        process.stdout.close(); process.stderr.close()
+        if connection is not None:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        if process is not None and process.poll() is None:
+            # Onefile bootloaders may have their own child process. Stop the
+            # whole owned process tree, not only the outer executable.
+            if os.name == 'nt':
+                taskkill = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'),
+                                        'System32', 'taskkill.exe')
+                try:
+                    subprocess.run([taskkill, '/PID', str(process.pid), '/T', '/F'],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   timeout=SHUTDOWN_SECONDS, check=False,
+                                   creationflags=subprocess.CREATE_NO_WINDOW)
+                except (OSError, subprocess.TimeoutExpired):
+                    process.kill()
+            else:
+                import signal
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            try:
+                process.wait(timeout=SHUTDOWN_SECONDS)
+            except subprocess.TimeoutExpired:
+                if os.name != 'nt':
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    process.kill()
+                process.wait(timeout=SHUTDOWN_SECONDS)
+        for thread in threads:
+            thread.join(timeout=SHUTDOWN_SECONDS)
+        for stream in streams:
+            stream.close()
+        if connection is not None:
+            connection.close()
+        if not success:
+            store = getattr(result, 'store', None)
+            if store is not None:
+                store.close()
+            if task_directory is not None:
+                shutil.rmtree(task_directory)
 
 
 if __name__ == '__main__':
-    _entry()
+    if not dispatch_worker():
+        raise SystemExit('Use the worker dispatch flag')

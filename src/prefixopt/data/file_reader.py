@@ -118,8 +118,9 @@ def normalize_single_ip(
 
     Unlike :func:`core.ip_utils.normalize_prefix`, this function returns
     ``None`` for unparseable input (rather than raising) because file parsing
-    is expected to skip junk lines. It also works around Python CVE-2021-29921
-    by stripping leading zeros in IPv4 octets.
+    is expected to skip junk lines. For compatibility it interprets IPv4 octets with leading zeros as
+    decimal by stripping those zeros; this is a tolerant import policy, not
+    a guarantee that other tools interpret the same spelling identically.
 
     Args:
         candidate: Raw token such as ``"10.0.0.1/24"`` or ``"010.0.0.1"``.

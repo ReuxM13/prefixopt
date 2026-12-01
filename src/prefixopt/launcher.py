@@ -12,8 +12,12 @@ def main():
         from .main import app
         return app()
 
-    if sys.version_info < (3, 10):
-        print("GUI requires Python 3.10 or newer. CLI/core support Python 3.9.", file=sys.stderr)
+    return _run_gui()
+
+
+def _run_gui():
+    if not (3, 10) <= sys.version_info[:2] < (3, 15):
+        print("GUI requires Python 3.10–3.14. CLI/core support Python 3.9+.", file=sys.stderr)
         return 1
     try:
         import PySide6  # noqa: F401
@@ -27,3 +31,8 @@ def main():
         print(f"Error starting GUI: {exc}", file=sys.stderr)
         return 1
     return 0
+
+
+def gui_main():
+    """Console-less entry with a version/dependency guard before Qt imports."""
+    raise SystemExit(_run_gui())
