@@ -1,25 +1,19 @@
-"""Writable, per-user storage for comparison results (never raw source text).
+"""Portable, on-demand spill location for comparison results.
 
-No fallback to system temp. PREFIXOPT_SPILL_DIRECTORY explicitly overrides
-this policy, including portable application-local deployments.
+Small results do not create directories or files. By default spill stays next
+to the program (checkout root when running source), never in AppData/system temp.
+PREFIXOPT_SPILL_DIRECTORY is an explicit opt-in override for read-only installs.
 """
 import os
 from pathlib import Path
-import sys
+
+from .atomic_output import application_directory
 
 
-def comparison_directory():
+def comparison_directory(*, create=True):
     configured = os.environ.get('PREFIXOPT_SPILL_DIRECTORY')
-    if configured:
-        directory = Path(configured).expanduser().absolute()
-    else:
-        if os.name == 'nt':
-            base = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local')
-        elif sys.platform == 'darwin':
-            base = Path.home() / 'Library' / 'Caches'
-        else:
-            configured_cache = os.environ.get('XDG_CACHE_HOME', '')
-            base = Path(configured_cache) if Path(configured_cache).is_absolute() else Path.home() / '.cache'
-        directory = base / 'prefixopt' / 'comparisons'
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory = (Path(configured).expanduser().absolute()
+                 if configured else application_directory())
+    if create:
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     return directory

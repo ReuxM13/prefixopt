@@ -1,6 +1,6 @@
 """Spawn-only, Qt-free computation workers; no source/result staging files.
 
-The GUI QThread owns/join the process and transports messages through a pipe.
+The GUI QThread owns/join the process and transports messages through an authenticated local socket.
 The child imports only computation modules. Exiting releases native/Python
 allocator arenas without discarding live GUI sources or trimming working sets.
 """
@@ -83,9 +83,14 @@ def _child(connection, cancelled, module, name, args, kwargs):
             store = getattr(value, 'store', None)
             if store is not None:
                 store.release_ownership()
+            # Final protocol record confirms adoption/ownership handoff. Never
+            # use socket EOF as a completion signal (Windows may report RST).
+            connection.send(('done', None))
+        else:
+            raise ComparisonCancelled()
     except ComparisonCancelled:
         connection.send(('cancelled', None))
-    except (BrokenPipeError, EOFError):
+    except (BrokenPipeError, ConnectionResetError, EOFError):
         pass
     except Exception:
         connection.send(('error', traceback.format_exc()))
@@ -123,6 +128,21 @@ class _ChildChannel:
         pass
 
 
+def _read_control(connection, accepted, cancelled):
+    """One terminal command: ACK means computation/handoff is already over.
+
+    Never wait for another recv after ACK. In particular, Windows shutdown
+    need not interrupt a recv running in another thread promptly.
+    """
+    try:
+        command = connection.recv(1)
+    except OSError:
+        command = b''
+    if command != b'A':
+        cancelled.set()
+    accepted.set()
+
+
 def _entry(port):
     import os
     import pickle
@@ -140,25 +160,21 @@ def _entry(port):
         module, name, args, kwargs = pickle.load(request)
         cancelled, accepted = threading.Event(), threading.Event()
 
-        def control():
+        controller = threading.Thread(target=_read_control,
+                                      args=(connection, accepted, cancelled), daemon=True)
+        controller.start()
+        try:
+            with connection.makefile('wb') as output:
+                _child(_ChildChannel(output, accepted, cancelled), cancelled, module, name, args, kwargs)
+        finally:
+            # Do not let interpreter teardown close a socket while the daemon
+            # control thread is still blocked in recv (notably on Windows).
             try:
-                while True:
-                    command = connection.recv(1)
-                    if command == b'A':
-                        accepted.set()
-                    elif command == b'C':
-                        cancelled.set()
-                    elif not command:
-                        break
+                connection.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-            finally:
-                cancelled.set()
-                accepted.set()
-
-        threading.Thread(target=control, daemon=True).start()
-        with connection.makefile('wb') as output:
-            _child(_ChildChannel(output, accepted, cancelled), cancelled, module, name, args, kwargs)
+            controller.join(timeout=SHUTDOWN_SECONDS)
+            request.close()
 
 
 def worker_command(port):
@@ -196,7 +212,6 @@ def execute(fn, args, kwargs, is_cancelled, status):
     import shutil
     import socket
     import subprocess
-    import tempfile
     import threading
     import time
 
@@ -204,19 +219,26 @@ def execute(fn, args, kwargs, is_cancelled, status):
         raise ComparisonCancelled()
     options = {k: v for k, v in kwargs.items() if k not in ('cancelled', 'status')}
     task_directory = None
-    # The parent owns this directory even if an unresponsive child is killed.
+    # Reserve only a NAME. The child creates the private directory lazily,
+    # only when its SegmentStore actually exceeds the in-memory limit.
+    # Parent knows the path in advance so a killed child cannot orphan a spill.
     if fn.__name__ == 'run_coverage':
+        from pathlib import Path
         from ..data.storage import comparison_directory
-        task_directory = tempfile.mkdtemp(prefix='.prefixopt-task-',
-                                         dir=options.get('directory') or comparison_directory())
+        base = options.get('directory')
+        base = Path(base) if base is not None else comparison_directory(create=False)
+        task_directory = base / ('.prefixopt-task-' + secrets.token_hex(16))
         options['directory'] = task_directory
     token = secrets.token_bytes(32)
     environment = os.environ.copy()
     environment[_TOKEN_ENV] = token.hex()
+    environment['PYTHONIOENCODING'] = 'utf-8'
     messages = queue.Queue()
     sent = threading.Event()
     process = connection = None
     streams, threads = [], []
+    stderr_tail = bytearray()
+    stderr_lock = threading.Lock()
     result = None
     success = False
     cancel_at = None
@@ -230,6 +252,46 @@ def execute(fn, args, kwargs, is_cancelled, status):
                 raise ComparisonCancelled()
         return cancel_at is not None
 
+    def capture_stderr():
+        try:
+            while True:
+                chunk = process.stderr.read(4096)
+                if not chunk:
+                    break
+                with stderr_lock:
+                    stderr_tail.extend(chunk)
+                    del stderr_tail[:-65_536]
+        except OSError:
+            pass
+
+    def worker_failure(message, detail=''):
+        # Give a disconnecting process a short, bounded chance to expose its
+        # real exit code. Keep only a bounded in-RAM stderr tail; no log/temp
+        # file and no risk of a child blocked on a full stderr pipe.
+        try:
+            process.wait(timeout=.2)
+        except subprocess.TimeoutExpired:
+            pass
+        if process.poll() is not None:
+            stderr_reader.join(timeout=.2)
+        with stderr_lock:
+            diagnostics = bytes(stderr_tail).decode('utf-8', errors='replace').strip()
+        text = f'{message} (worker exit code: {process.poll()}).'
+        if detail:
+            text += '\n' + detail
+        if diagnostics:
+            text += '\nWorker stderr (last 64 KiB):\n' + diagnostics
+        return RuntimeError(text)
+
+    def send_control(command):
+        try:
+            connection.sendall(command)
+        except OSError:
+            if is_cancelled() or cancel_at is not None:
+                raise ComparisonCancelled() from None
+            raise worker_failure('Worker disconnected before acknowledging completion',
+                                 traceback.format_exc()) from None
+
     try:
         with socket.socket() as listener:
             listener.bind(('127.0.0.1', 0))
@@ -238,13 +300,17 @@ def execute(fn, args, kwargs, is_cancelled, status):
             flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
             process = subprocess.Popen(worker_command(listener.getsockname()[1]),
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL, creationflags=flags, env=environment,
+                                       stderr=subprocess.PIPE, creationflags=flags, env=environment,
                                        start_new_session=os.name != 'nt')
+            streams.append(process.stderr)
+            stderr_reader = threading.Thread(target=capture_stderr, daemon=True)
+            stderr_reader.start()
+            threads.append(stderr_reader)
             started = time.monotonic()
             while connection is None:
                 check_cancel()
                 if process.poll() is not None:
-                    raise RuntimeError(f'Worker exited during startup (code {process.returncode})')
+                    raise worker_failure('Worker exited during startup')
                 if time.monotonic() - started > STARTUP_SECONDS:
                     raise TimeoutError('Worker startup timed out')
                 try:
@@ -274,11 +340,16 @@ def execute(fn, args, kwargs, is_cancelled, status):
         def read_output():
             try:
                 while True:
-                    messages.put(pickle.load(incoming))
-            except EOFError:
-                pass
+                    kind, payload = pickle.load(incoming)
+                    if kind not in ('status', 'result', 'done', 'cancelled', 'error'):
+                        raise ValueError(f'Unknown worker message: {kind!r}')
+                    messages.put((kind, payload))
+                    if kind in ('done', 'cancelled', 'error'):
+                        # A terminal record, not socket EOF, ends the stream.
+                        # Never issue another recv after successful completion.
+                        return
             except Exception:
-                messages.put(('error', traceback.format_exc()))
+                messages.put(('transport_error', traceback.format_exc()))
             finally:
                 messages.put(('end', None))
 
@@ -287,7 +358,7 @@ def execute(fn, args, kwargs, is_cancelled, status):
                 pickle.dump((fn.__module__, fn.__name__, args, options), outgoing, protocol=5)
                 outgoing.flush()
             except Exception:
-                messages.put(('error', traceback.format_exc()))
+                messages.put(('transport_error', traceback.format_exc()))
             finally:
                 sent.set()
 
@@ -295,13 +366,13 @@ def execute(fn, args, kwargs, is_cancelled, status):
             thread = threading.Thread(target=target, daemon=True)
             thread.start()
             threads.append(thread)
-        completed = cancel_sent = False
+        completed = finished = cancel_sent = False
         while True:
             cancelling = check_cancel()
             # Never interleave a control byte with a serialized request. If
             # writing is blocked, the grace deadline still terminates the child.
             if cancelling and sent.is_set() and not cancel_sent:
-                connection.sendall(b'C')
+                send_control(b'C')
                 cancel_sent = True
             try:
                 kind, payload = messages.get(timeout=.025)
@@ -312,20 +383,45 @@ def execute(fn, args, kwargs, is_cancelled, status):
             if kind == 'status':
                 status(payload)
             elif kind == 'result':
+                if completed:
+                    raise RuntimeError('Worker sent a duplicate result')
                 result = _adopt(payload)
                 if task_directory is not None:
                     result.store.own_directory(task_directory)
-                connection.sendall(b'A')
+                send_control(b'A')
                 completed = True
+            elif kind == 'done':
+                if not completed:
+                    raise RuntimeError('Worker completed without transferring a result')
+                finished = True
+                break
             elif kind == 'cancelled':
                 raise ComparisonCancelled()
+            elif kind == 'transport_error':
+                if is_cancelled() or cancel_at is not None:
+                    raise ComparisonCancelled()
+                raise worker_failure('Worker connection failed before confirmed completion; no result accepted', payload)
             elif kind == 'error':
                 raise RuntimeError(payload)
         if is_cancelled() or cancel_at is not None:
             raise ComparisonCancelled()
-        process.wait(timeout=SHUTDOWN_SECONDS)
-        if not completed or process.returncode:
-            raise RuntimeError(f'Computation process exited without a result (code {process.returncode})')
+        if not completed or not finished:
+            raise worker_failure('Computation process exited without confirmed completion')
+        try:
+            process.wait(timeout=SHUTDOWN_SECONDS)
+        except subprocess.TimeoutExpired:
+            # done is sent only AFTER computation, full serialization and the
+            # child's release of spill ownership. A stuck interpreter/onefile
+            # teardown must not discard that already adopted result. finally
+            # still stops and joins the owned process tree before we return.
+            import logging
+            logging.getLogger(__name__).warning(
+                'Worker %s confirmed its result but delayed exit; stopping owned process tree', process.pid)
+        else:
+            if process.returncode:
+                raise worker_failure('Computation process exited abnormally after completion')
+        if is_cancelled() or cancel_at is not None:
+            raise ComparisonCancelled()
         success = True
         return result
     finally:
@@ -375,7 +471,10 @@ def execute(fn, args, kwargs, is_cancelled, status):
             if store is not None:
                 store.close()
             if task_directory is not None:
-                shutil.rmtree(task_directory)
+                try:
+                    shutil.rmtree(task_directory)
+                except (FileNotFoundError, NotADirectoryError):
+                    pass  # RAM-only task, or store.close() already removed it.
 
 
 if __name__ == '__main__':

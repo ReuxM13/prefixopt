@@ -1,4 +1,4 @@
-"""Bounded-memory comparison results and indexed, per-user spill files.
+"""Bounded-memory results with lazy, portable spill and idempotent cleanup.
 
 A fixed-size record is its own disk index: seek(record_index * record_size).
 Only ranges are stored; CIDRs are generated lazily by the page/export reader.
@@ -22,6 +22,7 @@ _registry_lock = threading.Lock()
 
 def local_tempfile(directory: Path):
     try:
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         return tempfile.NamedTemporaryFile(
             mode="w+b",
             prefix=".prefixopt-intersect-",
@@ -48,7 +49,7 @@ class SegmentStore:
         if source_count < 1 or memory_limit < 0:
             raise ValueError("Invalid store limits")
         self.directory = (
-            Path(directory) if directory is not None else comparison_directory()
+            Path(directory) if directory is not None else comparison_directory(create=False)
         )
         self.source_count = source_count
         self._mask_bytes = (source_count + 7) // 8
@@ -159,7 +160,10 @@ class SegmentStore:
                 self.path.unlink(missing_ok=True)
             self._rows.clear()
             if self._owned_directory is not None:
-                self._owned_directory.rmdir()
+                try:
+                    self._owned_directory.rmdir()
+                except (FileNotFoundError, NotADirectoryError):
+                    pass
                 self._owned_directory = None
         self.closed = True
 
