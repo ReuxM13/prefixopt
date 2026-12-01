@@ -7,19 +7,15 @@ breakdown. ``check`` looks up whether a single IP or prefix is covered by
 any network in a list.
 """
 
-import ipaddress
 import sys
-from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import Optional
 
 import typer
 from rich.table import Table
 
-from ..core.ip_counter import analyze_prefixes
-from ..core.ip_utils import is_subnet_of
-from ..data.file_reader import read_networks, read_stream
-from .common import console, error_console
+from ..application import operations as ops
+from .common import console, error_console, input_source, command_errors
 
 
 def stats(
@@ -38,18 +34,12 @@ def stats(
 ) -> None:
     """Display statistics for a prefix list."""
     try:
-        # Accept either a file path or piped STDIN.
-        if input_file:
-            prefixes = read_networks(input_file, strict=strict)
-            source_name = input_file.name
-        elif not sys.stdin.isatty():
-            prefixes = read_stream(sys.stdin, strict=strict)
-            source_name = "STDIN"
-        else:
-            error_console.print("[red]Error: No input provided.[/red]")
-            sys.exit(1)
-
-        statistics, families, duplicates = analyze_prefixes(prefixes)
+        source = input_source(input_file)
+        source_name = input_file.name if input_file else "STDIN"
+        analysis = ops.stats(source, strict)
+        statistics = {name: getattr(analysis, name) for name in ops.STATISTIC_FIELDS}
+        families = {4: analysis.ipv4_count, 6: analysis.ipv6_count}
+        duplicates = analysis.duplicates
 
         # Primary summary table.
         table = Table(title=f"Statistics for {source_name}")
@@ -128,73 +118,12 @@ def check(
     ),
 ) -> None:
     """Check whether an IP or prefix is covered by a list."""
-    try:
-        # The target may be either a host address or a network.
-        check_item: Union[
-            IPv4Network, IPv6Network, IPv4Address, IPv6Address
-        ]
-        try:
-            if "/" in ip_or_prefix:
-                check_item = ipaddress.ip_network(
-                    ip_or_prefix, strict=False
-                )
-            else:
-                check_item = ipaddress.ip_address(ip_or_prefix)
-        except ValueError:
-            error_console.print(
-                f"[red]Error: Invalid IP address or prefix "
-                f"{ip_or_prefix}[/red]"
-            )
-            sys.exit(1)
-
-        if input_file:
-            prefixes = read_networks(input_file)
-        elif not sys.stdin.isatty():
-            prefixes = read_stream(sys.stdin)
-        else:
-            error_console.print("[red]Error: No input list provided.[/red]")
-            sys.exit(1)
-
-        containing_networks: List[Union[IPv4Network, IPv6Network]] = []
-
-        for net in prefixes:
-            # Skip networks of a different protocol family.
-            if check_item.version != net.version:
-                continue
-
-            # Host address: membership test.
-            if isinstance(
-                check_item,
-                (ipaddress.IPv4Address, ipaddress.IPv6Address),
-            ):
-                if check_item in net:
-                    containing_networks.append(net)
-            else:
-                # Network: subnet/containment test.
-                if isinstance(
-                    check_item, ipaddress.IPv4Network
-                ) and isinstance(net, ipaddress.IPv4Network):
-                    if is_subnet_of(check_item, net):
-                        containing_networks.append(net)
-                elif isinstance(
-                    check_item, ipaddress.IPv6Network
-                ) and isinstance(net, ipaddress.IPv6Network):
-                    if is_subnet_of(check_item, net):
-                        containing_networks.append(net)
-
-        if containing_networks:
-            console.print(
-                f"[green]{ip_or_prefix} is contained in:[/green]"
-            )
-            for net in containing_networks:
+    with command_errors():
+        result = ops.check(ip_or_prefix, input_source(input_file, 'No input list provided.'), invalid_target='raise')
+        if result.found:
+            console.print(f"[green]{ip_or_prefix} is contained in:[/green]")
+            for net in result.containing_networks:
                 console.print(f"  [blue]{net}[/blue]")
         else:
             src = f" in {input_file}" if input_file else ""
-            console.print(
-                f"[red]{ip_or_prefix} is not contained in any "
-                f"prefix{src}[/red]"
-            )
-
-    except Exception as e:
-        error_console.print(f"[red]Error: {e}[/red]")
-        sys.exit(1)
+            console.print(f"[red]{ip_or_prefix} is not contained in any prefix{src}[/red]")

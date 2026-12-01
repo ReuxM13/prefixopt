@@ -1,86 +1,74 @@
-"""
-Shared utilities for CLI commands.
-
-Contains:
-    * :class:`OutputFormat` - enum of the supported output formats.
-    * :data:`console`       - shared Rich Console used for coloured messages.
-    * :func:`handle_output` - write an iterable of networks to stdout or a file
-                              in either list (one per line) or CSV format.
-"""
-
+"""CLI transport/presentation only; computation and formatting are shared."""
 import sys
-from contextlib import nullcontext
+from contextlib import contextmanager
 from enum import Enum
-from ipaddress import IPv4Network, IPv6Network
-from pathlib import Path
-from typing import Iterable, Optional, Union
 
 from rich.console import Console
+from rich.markup import escape
 
+from ..application.output_formatter import write_output, write_prefixes
 from ..data.atomic_output import atomic_text_writer
+from ..data.text_output import text_spool, copy_text
 
-# One console is shared across commands so Rich's colour/terminal detection is
-# configured consistently for the whole process.
 console = Console()
 error_console = Console(stderr=True)
 
 
-def is_interactive() -> bool:
-    """Return True when both stdout and stderr are attached to a TTY.
+class OutputFormat(str, Enum):
+    list = 'list'
+    csv = 'csv'
 
-    Live spinners and progress bars are only enabled interactively; when the
-    output is piped/redirected we suppress them so no control characters or
-    stray newlines leak into the machine-readable data on stdout.
-    """
+
+def is_interactive():
     try:
         return sys.stdout.isatty() and sys.stderr.isatty()
     except (AttributeError, ValueError):
         return False
 
 
-class OutputFormat(str, Enum):
-    """Output format used by commands that emit a plain prefix list.
-
-    ``list`` produces one prefix per line; ``csv`` produces a single
-    comma-separated line (useful for shell one-liners).
-    """
-
-    list = "list"
-    csv = "csv"
-
-
-def handle_output(
-    prefixes: Iterable[Union[IPv4Network, IPv6Network]],
-    fmt: OutputFormat,
-    output_file: Optional[Path],
-) -> None:
-    """Write networks to stdout or to ``output_file`` in the chosen format.
-
-    The function streams the input iterable rather than materialising it, so
-    very large outputs can be written without loading everything into RAM.
-
-    Args:
-        prefixes:     Networks to emit.
-        fmt:          List or CSV.
-        output_file:  Destination path, or ``None`` for stdout.
-
-    Exits:
-        Calls ``sys.exit(1)`` if the output file cannot be opened/written.
-    """
-    count = 0
+@contextmanager
+def command_errors():
     try:
-        context = atomic_text_writer(output_file) if output_file else nullcontext(sys.stdout)
-        with context as file_handle:
-            for i, prefix in enumerate(prefixes):
-                if fmt == OutputFormat.csv:
-                    file_handle.write(("," if i else "") + str(prefix))
-                else:
-                    file_handle.write(str(prefix) + "\n")
-                count = i + 1
-            if fmt == OutputFormat.csv and count:
-                file_handle.write("\n")
+        yield
+    except Exception as exc:
+        error_console.print(f'Error: {exc}', style='red', markup=False)
+        raise SystemExit(1) from None
+
+
+def input_source(input_file, message='No input provided.'):
+    if input_file is not None:
+        return input_file
+    if not sys.stdin.isatty():
+        return sys.stdin
+    raise ValueError(message)
+
+
+@contextmanager
+def output_stream(destination):
+    # All commands preserve transactional stdout, including lazy operations:
+    # a late parsing/formatting failure never publishes a valid-looking prefix.
+    with (atomic_text_writer(destination) if destination is not None else text_spool()) as stream:
+        yield stream
+        if destination is None:
+            copy_text(stream, sys.stdout)
+
+
+def emit_result(output, fmt, destination, success_message=None):
+    with output_stream(destination) as stream:
+        count = write_output(stream, output, fmt.value)
+    if destination is not None:
+        message = success_message or '[green]Saved {count} prefixes to {path} ({fmt})[/green]'
+        console.print(message.format(count=count, path=escape(str(destination)), fmt=fmt.value))
+    return count
+
+
+def handle_output(prefixes, fmt, output_file):
+    """Compatibility presentation helper, using the same shared formatter."""
+    try:
+        with output_stream(output_file) as stream:
+            count = write_prefixes(stream, prefixes, fmt.value)
         if output_file:
-            console.print(f"[green]Saved {count} prefixes to {output_file} ({fmt.value})[/green]")
+            console.print(f'[green]Saved {count} prefixes to {escape(str(output_file))} ({fmt.value})[/green]')
     except OSError as exc:
-        error_console.print(f"[red]Error writing output: {exc}[/red]")
-        sys.exit(1)
+        error_console.print(f'Error writing output: {exc}', style='red', markup=False)
+        raise SystemExit(1) from None

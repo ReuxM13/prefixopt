@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "prefixopt"
-version = "1.5.5"
+version = "1.5.6"
 description = "High-performance CLI tool for optimizing IP prefix lists"
 readme = "README.md"
 requires-python = ">=3.9"

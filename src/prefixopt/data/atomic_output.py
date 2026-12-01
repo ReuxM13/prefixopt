@@ -9,7 +9,8 @@ from pathlib import Path
 def application_directory() -> Path:
     """Frozen executable, checkout root, or installed launcher directory.
 
-    Kept for portable logging/compatibility, not output or default spill.
+    Used for portable logging and on-demand comparison spill. Explicit
+    exports stage beside their chosen destination instead.
     """
     if getattr(sys, 'frozen', False):
         return Path(sys.executable).resolve().parent

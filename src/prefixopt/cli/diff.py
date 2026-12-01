@@ -11,16 +11,12 @@ import contextlib
 import sys
 from enum import Enum
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Optional
 
 import typer
 
-from ..core.ip_utils import IPNet
-from ..core.operations.diff import calculate_diff
-from ..core.operations.sorter import sort_networks
-from ..core.pipeline import process_prefixes
+from ..application import operations as ops
 from ..data.atomic_output import atomic_text_writer
-from ..data.file_reader import read_networks
 from .common import console, error_console, is_interactive
 
 
@@ -72,18 +68,6 @@ def diff(
     """Compare two files and show added/removed/unchanged prefixes."""
     try:
 
-        def prepare(path: Path) -> Iterable[IPNet]:
-            """Read and fully optimise one side of the diff."""
-            raw = read_networks(path, strict=strict)
-            return process_prefixes(
-                raw,
-                sort=True,
-                remove_nested=True,
-                aggregate=True,
-                ipv4_only=ipv4_only,
-                ipv6_only=ipv6_only,
-            )
-
         if is_interactive():
             status_cm = console.status(
                 "[bold green]Calculating differences...", spinner="dots"
@@ -91,9 +75,7 @@ def diff(
         else:
             status_cm = contextlib.nullcontext()
         with status_cm:
-            nets_new = list(prepare(new_file))
-            nets_old = list(prepare(old_file))
-            added, removed, unchanged = calculate_diff(nets_new, nets_old)
+            added, removed, unchanged = ops.diff(new_file, old_file, ipv4_only, ipv6_only, strict)
 
         # Translate the display mode into which sections should be printed.
         show_added = mode in (DiffMode.changes, DiffMode.added, DiffMode.all)
@@ -114,10 +96,10 @@ def diff(
                 console.print(f"[blue]Unchanged: {len(unchanged)}[/blue]")
             return
 
-        sorted_added = sort_networks(added) if show_added else []
-        sorted_removed = sort_networks(removed) if show_removed else []
+        sorted_added = added if show_added else []
+        sorted_removed = removed if show_removed else []
         sorted_unchanged = (
-            sort_networks(unchanged) if show_unchanged else []
+            unchanged if show_unchanged else []
         )
 
         if output_file:
